@@ -8,6 +8,7 @@ import {
   EREL_QUANAH_PRESET,
   buildBudgetRoadmap,
   enumerateUpgradeCandidates,
+  pruneExpiredEquipment,
   type OptimizerConfig,
 } from '@maple-opt/optimizer';
 
@@ -160,5 +161,48 @@ describe('Optimizer Integration Tests (Quanah Erel Light & Heroic Angelic Buster
     assert.ok(mesoRoad.steps.length >= 2);
     assert.ok(mesoRoad.totalCostSpent <= 20_000_000_000 + 1);
     assert.ok(mesoRoad.cumulativeFdGainPct > 2);
+  });
+
+  it('prunes expired Hologram gear by UTC timestamp, ignores non-Libae sockets, and supports empty equipped gear', () => {
+    const baseItem = EREL_QUANAH_PRESET.equipped.find((i) => i.slot === 'face')!;
+    const badgeItem = EREL_QUANAH_PRESET.equipped.find((i) => i.slot === 'badge')!;
+    const testChar = {
+      ...EREL_QUANAH_PRESET,
+      equipped: [
+        { ...baseItem, id: 'expired-holo', name: '[Hologram] Total Control', expiresAtIso: '2026-12-14T23:59:00Z' },
+        { ...baseItem, id: 'future-holo', slot: 'ring' as const, name: '[Hologram] Endless Terror', expiresAtIso: '2026-12-20T00:00:00Z' },
+        {
+          ...badgeItem,
+          id: 'bad-mapae',
+          name: "Inspector's Mapae",
+          socketColors: ['red', 'green', 'blue'] as const,
+        },
+      ],
+    };
+
+    const repWithBadMapae = enumerateUpgradeCandidates(testChar, quanahCfg);
+    assert.equal(
+      repWithBadMapae.candidates.some((c) => c.itemId === 'bad-mapae' && c.system === 'jewel'),
+      false,
+    );
+
+    const beforeExpiry = Date.parse('2026-12-14T23:58:00Z');
+    assert.equal(pruneExpiredEquipment(testChar, beforeExpiry).removed.length, 0);
+
+    const atExpiry = Date.parse('2026-12-14T23:59:00Z');
+    const pruned = pruneExpiredEquipment(testChar, atExpiry);
+    assert.deepEqual(
+      pruned.removed.map((i) => i.id),
+      ['expired-holo'],
+    );
+    assert.deepEqual(
+      pruned.state.equipped.map((i) => i.id),
+      ['future-holo', 'bad-mapae'],
+    );
+
+    const emptyChar = { ...EREL_QUANAH_PRESET, equipped: [] };
+    const emptyRep = enumerateUpgradeCandidates(emptyChar, quanahCfg);
+    assert.deepEqual(emptyRep.candidates, []);
+    assert.ok(emptyRep.reconciled.evaluation.relativeDps > 0);
   });
 });

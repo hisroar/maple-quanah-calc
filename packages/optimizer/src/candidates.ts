@@ -2,6 +2,7 @@ import {
   CUBE_CONFIGS,
   QUANAH_ENHANCEMENT_COSTS,
   QUANAH_EQUIP_SKILLS,
+  QUANAH_LIBAE_SKILL_SLOTS,
   getClassProfile,
   getMaxStarForLevel,
   getPotentialLinePool,
@@ -1106,8 +1107,10 @@ export function enumerateUpgradeCandidates(
 
   // 5. Quanah-Only Upgrades: Jewels & 18/18 Equipment Skill / Orb Transfers
   if (state.serverMode === 'quanah') {
+    const libaeSlotSet = new Set<string>(QUANAH_LIBAE_SKILL_SLOTS);
     // 5a. Jewel Socketing & Level-Ups
     for (const item of state.equipped) {
+      if (!libaeSlotSet.has(item.slot)) continue;
       if (!item.socketColors || item.socketColors.length === 0) continue;
       const nonLockedColors = item.socketColors.filter(
         (c): c is JewelColor => c !== 'locked',

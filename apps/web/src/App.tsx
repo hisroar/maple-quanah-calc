@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { OptimizationMode, QuanahBuildId } from '@maple-opt/rate-data';
 import {
   DEFAULT_HEROIC_FARM_RATES,
   DEFAULT_QUANAH_FARM_RATES,
   enumerateUpgradeCandidates,
+  pruneExpiredEquipment,
   type CharacterState,
   type FarmRates,
   type OptimizerConfig,
@@ -24,11 +25,40 @@ import { CalculatorsLabView } from './ui/CalculatorsLabView.tsx';
 
 type AppTab = 'optimizer' | 'gear' | 'capture' | 'quanah' | 'calculators';
 
+function pruneWorkspaceSnapshot(snap: WorkspaceSnapshot): {
+  readonly next: WorkspaceSnapshot;
+  readonly notices: readonly string[];
+} {
+  const notices: string[] = [];
+  let anyRemoved = false;
+  const characters = snap.characters.map((c) => {
+    const res = pruneExpiredEquipment(c);
+    if (res.removed.length > 0) {
+      anyRemoved = true;
+      for (const item of res.removed) {
+        const exp = item.expiresAtIso
+          ? item.expiresAtIso.replace('T', ' ').replace(':00Z', ' UTC')
+          : 'UTC';
+        notices.push(
+          `Auto-removed expired temporary item "${item.name}" from ${c.name} (expired ${exp})`,
+        );
+      }
+      return res.state;
+    }
+    return c;
+  });
+  return {
+    next: anyRemoved ? { ...snap, characters } : snap,
+    notices,
+  };
+}
+
 export function App() {
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot>(() =>
     createDefaultWorkspace(),
   );
   const [activeTab, setActiveTab] = useState<AppTab>('optimizer');
+  const [expiryNotices, setExpiryNotices] = useState<readonly string[]>([]);
   const [optimizationMode, setOptimizationMode] =
     useState<OptimizationMode>('in_quanah');
   const [targetBuild18, setTargetBuild18] = useState<QuanahBuildId>('eu_18_18');
@@ -39,17 +69,36 @@ export function App() {
     sfSafeguard15To17: true,
     sortBy: 'fdPerHour',
   });
-
-  useEffect(() => {
-    void loadWorkspace().then((loaded) => {
-      setWorkspace(loaded);
-    });
-  }, []);
+  const workspaceRef = useRef<WorkspaceSnapshot>(workspace);
+  workspaceRef.current = workspace;
 
   const persistWorkspace = (next: WorkspaceSnapshot) => {
     setWorkspace(next);
     void saveWorkspace(next);
   };
+
+  useEffect(() => {
+    void loadWorkspace().then((loaded) => {
+      const { next, notices } = pruneWorkspaceSnapshot(loaded);
+      setWorkspace(next);
+      if (notices.length > 0) {
+        setExpiryNotices((prev) => [...new Set([...prev, ...notices])]);
+        void saveWorkspace(next);
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      const { next, notices } = pruneWorkspaceSnapshot(workspaceRef.current);
+      if (notices.length > 0) {
+        setWorkspace(next);
+        void saveWorkspace(next);
+        setExpiryNotices((prev) => [...new Set([...prev, ...notices])]);
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const activeChar = useMemo(
     () =>
@@ -205,6 +254,19 @@ export function App() {
       </nav>
 
       <main className="main-container">
+        {expiryNotices.length > 0 && (
+          <div className="notice-banner" role="status">
+            <span>{expiryNotices.join(' · ')}</span>
+            <button
+              id="btn-dismiss-expiry-notices"
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setExpiryNotices([])}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         {activeTab === 'optimizer' && (
           <OptimizerView
             charState={activeChar}

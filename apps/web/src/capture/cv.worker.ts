@@ -67,7 +67,6 @@ function buildSampleFrame(
       statLines: ['STR : +184 (10 +129 +45)'],
       potentialTier: 'legendary',
       potentialLines: ['STR +13%', 'STR +10%', 'STR +10%'],
-      jewelSockets: ['blue', 'purple', 'locked'],
       expiryText: 'Available until 2026-12-20',
     });
   }

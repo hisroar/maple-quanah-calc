@@ -4,6 +4,8 @@ export {
   buildCharacterSnapshotParts,
   computeProxyCp,
   evaluateProxyCpDeltaPct,
+  isEquipmentExpired,
+  pruneExpiredEquipment,
   reconcileCharacterState,
   type SnapshotBuildResult,
 } from './reconcile.ts';

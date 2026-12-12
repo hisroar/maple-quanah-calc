@@ -628,6 +628,83 @@ function stitchWrappedSkillLines(lines: readonly string[]): string[] {
   return out;
 }
 
+export function parseUtcExpiryIso(rawText: string): string | undefined {
+  const clean = rawText.trim();
+  if (!clean) return undefined;
+
+  const usMatch = clean.match(
+    /\b(\d{1,2})[\/\-](\d{1,2})[\/\-](20\d{2})\s+(\d{1,2}):(\d{2})(?:\s*UTC)?\b/i,
+  );
+  if (usMatch) {
+    const month = Number.parseInt(usMatch[1]!, 10);
+    const day = Number.parseInt(usMatch[2]!, 10);
+    const year = Number.parseInt(usMatch[3]!, 10);
+    const hour = Number.parseInt(usMatch[4]!, 10);
+    const minute = Number.parseInt(usMatch[5]!, 10);
+    if (
+      year >= 2020 &&
+      year <= 2099 &&
+      month >= 1 &&
+      month <= 12 &&
+      day >= 1 &&
+      day <= 31 &&
+      hour >= 0 &&
+      hour <= 23 &&
+      minute >= 0 &&
+      minute <= 59
+    ) {
+      const d = new Date(Date.UTC(year, month - 1, day, hour, minute, 0));
+      if (
+        d.getUTCFullYear() === year &&
+        d.getUTCMonth() === month - 1 &&
+        d.getUTCDate() === day
+      ) {
+        const pad2 = (n: number) => String(n).padStart(2, '0');
+        return `${year}-${pad2(month)}-${pad2(day)}T${pad2(hour)}:${pad2(minute)}:00Z`;
+      }
+    }
+    return undefined;
+  }
+
+  const isoMatch = clean.match(
+    /\b(20\d{2})-(\d{1,2})-(\d{1,2})(?:[T\s](\d{1,2}):(\d{2})(?::(\d{2}))?\s*Z?(?:\s*UTC)?)?\b/i,
+  );
+  if (isoMatch) {
+    const year = Number.parseInt(isoMatch[1]!, 10);
+    const month = Number.parseInt(isoMatch[2]!, 10);
+    const day = Number.parseInt(isoMatch[3]!, 10);
+    const hour = isoMatch[4] !== undefined ? Number.parseInt(isoMatch[4], 10) : 23;
+    const minute = isoMatch[5] !== undefined ? Number.parseInt(isoMatch[5], 10) : 59;
+    const sec = isoMatch[6] !== undefined ? Number.parseInt(isoMatch[6], 10) : 0;
+    if (
+      year >= 2020 &&
+      year <= 2099 &&
+      month >= 1 &&
+      month <= 12 &&
+      day >= 1 &&
+      day <= 31 &&
+      hour >= 0 &&
+      hour <= 23 &&
+      minute >= 0 &&
+      minute <= 59 &&
+      sec >= 0 &&
+      sec <= 59
+    ) {
+      const d = new Date(Date.UTC(year, month - 1, day, hour, minute, sec));
+      if (
+        d.getUTCFullYear() === year &&
+        d.getUTCMonth() === month - 1 &&
+        d.getUTCDate() === day
+      ) {
+        const pad2 = (n: number) => String(n).padStart(2, '0');
+        return `${year}-${pad2(month)}-${pad2(day)}T${pad2(hour)}:${pad2(minute)}:00Z`;
+      }
+    }
+  }
+
+  return undefined;
+}
+
 export function parseTooltipFromLines(params: {
   readonly titleLines: readonly string[];
   readonly bodyLines: readonly string[];
@@ -716,14 +793,12 @@ export function parseTooltipFromLines(params: {
   const resolvedStars = starCantEnhance ? 0 : params.stars;
   const resolvedStarsConf = starCantEnhance ? 0.99 : params.starsConfidence;
 
-  // Match Quanah equip skills only on slots eligible to roll Libae equipment skills
-  const canHaveEquipSkills =
-    slot === 'unknown' ||
-    (QUANAH_LIBAE_SKILL_SLOTS as readonly string[]).includes(slot) ||
-    slot === 'overall' ||
-    slot === 'shoulder';
+  // Match Quanah equip skills & jewel sockets ONLY on the 6 eligible Libae armor slots
+  const isLibaeArmorSlot = (QUANAH_LIBAE_SKILL_SLOTS as readonly string[]).includes(
+    slot,
+  );
   const equipSkills: ConfidenceField<QuanahEquipSkillId>[] = [];
-  if (canHaveEquipSkills) {
+  if (isLibaeArmorSlot) {
     const seenSkills = new Set<QuanahEquipSkillId>();
     const skillCandidates = [
       ...stitchWrappedSkillLines(params.purpleSkillLines),
@@ -738,23 +813,27 @@ export function parseTooltipFromLines(params: {
     }
   }
 
-  // Only keep jewel sockets if slot can hold jewels AND shows chromatic gems or "Jewel Stats" text
-  const canHoldJewels = !['weapon', 'secondary', 'emblem', 'heart', 'pocket'].includes(
-    slot,
-  );
+  // Only keep jewel sockets if slot is one of the 6 Libae armor slots AND shows chromatic gems or "Jewel Stats" text
   const hasJewelText = params.bodyLines.some((l) => /jewel/i.test(l));
   const hasChromaticSocket = params.jewelSockets.some(
     (s) => s.color !== 'locked' && s.color !== 'gray',
   );
   const resolvedJewelSockets =
-    hasJewelText || (canHoldJewels && hasChromaticSocket) ? params.jewelSockets : [];
+    isLibaeArmorSlot && (hasJewelText || hasChromaticSocket)
+      ? params.jewelSockets
+      : [];
 
   // Permanent Quanah Libae items show an event Duration date; only [Hologram] titles
   // or non-Libae red expiry banners mark temporary Hologram gear.
   const isTemp =
     /^\s*\[Hologram\]/i.test(title) ||
     (params.hasExpiryBanner && !/\blibae\b/i.test(title));
-  const durationLine = [...params.titleLines, ...params.bodyLines].find((l) =>
+  const expirySearchLines = [
+    ...(params.expiryLines ?? []),
+    ...params.titleLines,
+    ...params.bodyLines,
+  ];
+  const durationLine = expirySearchLines.find((l) =>
     /^(?:Duration|Available\s+until)\b/i.test(l.trim()),
   );
   const expiryText =
@@ -764,6 +843,16 @@ export function parseTooltipFromLines(params: {
         ? durationLine?.trim() ??
           (params.hasExpiryBanner ? 'Temporary Expiry Detected' : undefined)
         : undefined;
+  let expiresAtIso: string | undefined;
+  if (isTemp) {
+    for (const candidateLine of expirySearchLines) {
+      const parsedIso = parseUtcExpiryIso(candidateLine);
+      if (parsedIso) {
+        expiresAtIso = parsedIso;
+        break;
+      }
+    }
+  }
 
   const scores = [
     resolvedStarsConf,
@@ -794,6 +883,7 @@ export function parseTooltipFromLines(params: {
     jewelSockets: resolvedJewelSockets,
     isTemporary: makeConfidenceField(isTemp, isTemp ? 0.98 : 0.96),
     expiryText,
+    expiresAtIso,
     checksumFailures,
     checksumRepairs,
     overallConfidence,

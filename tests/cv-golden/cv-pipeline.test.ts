@@ -17,6 +17,7 @@ import {
   matchQuanahSkillName,
   parseStatLineWithChecksum,
   parseTooltipFromLines,
+  parseUtcExpiryIso,
   type Rect,
   type RgbaFrame,
 } from '@maple-opt/cv-core';
@@ -96,14 +97,12 @@ describe('CV & OCR Pipeline Golden Frame Verification (1080p & 1440p)', () => {
     assert.ok(res.tooltip);
     assert.equal(res.tooltip!.slot.value, 'face');
     assert.equal(res.tooltip!.isTemporary.value, true);
+    assert.equal(res.tooltip!.expiresAtIso, '2026-12-20T23:59:00Z');
     assert.equal(res.tooltip!.stars.value, 22);
     assert.equal(res.tooltip!.baseStat.STR, 10);
     assert.equal(res.tooltip!.sfStat.STR, 129);
     assert.equal(res.tooltip!.flameStat.STR, 45);
-    assert.deepEqual(
-      res.tooltip!.jewelSockets.map((s) => s.color),
-      ['blue', 'purple', 'locked'],
-    );
+    assert.deepEqual(res.tooltip!.jewelSockets, []);
   });
 
   it('parses Erel Light 1920x1080 Stat Window cleanly', async () => {
@@ -443,5 +442,71 @@ describe('CV & OCR Pipeline Golden Frame Verification (1080p & 1440p)', () => {
     );
     assert.equal(res.stars, 21);
     assert.equal(res.rows, 2);
+  });
+
+  it("strips sockets/skills off Inspector's Mapae & non-Libae gear and parses UTC Hologram expiry", () => {
+    const mapae = parseTooltipFromLines({
+      titleLines: ["Inspector's Mapae"],
+      slotHintLines: ['Accessory', 'Badge'],
+      bodyLines: [
+        'Required Job Shared',
+        'Required Level Lv. 160',
+        'Jewel Stats',
+        '[Hologram] Damage Enhancement Skill Lv. +2',
+      ],
+      potentialLinesRaw: [],
+      purpleSkillLines: ['[Hologram] Damage Enhancement Skill Lv. +2'],
+      stars: 0,
+      starsConfidence: 0.96,
+      potentialTier: 'none',
+      potentialTierConfidence: 0.96,
+      jewelSockets: [
+        { index: 0, color: 'red', confidence: 0.9 },
+        { index: 1, color: 'green', confidence: 0.9 },
+        { index: 2, color: 'blue', confidence: 0.9 },
+      ],
+      hasExpiryBanner: false,
+    });
+    assert.equal(mapae.slot.value, 'badge');
+    assert.deepEqual(mapae.jewelSockets, []);
+    assert.deepEqual(mapae.equipSkills, []);
+
+    const tc = parseTooltipFromLines({
+      titleLines: ['[Hologram] Total Control', 'Duration: 12/14/2026 23:59 UTC'],
+      bodyLines: ['Required Level Lv. 200', 'Rank: 5'],
+      potentialLinesRaw: [],
+      purpleSkillLines: [],
+      stars: 0,
+      starsConfidence: 0.9,
+      potentialTier: 'unique',
+      potentialTierConfidence: 0.95,
+      jewelSockets: [],
+      hasExpiryBanner: false,
+    });
+    assert.equal(tc.isTemporary.value, true);
+    assert.equal(tc.expiresAtIso, '2026-12-14T23:59:00Z');
+
+    const libaeWeapon = parseTooltipFromLines({
+      titleLines: ["Libae's Supercharged Gram", "Duration: 3/10/2027 00:00 UTC (Can't Extend)"],
+      slotHintLines: ['Weapon', 'Gram'],
+      bodyLines: ['Required Level Lv. 160'],
+      potentialLinesRaw: [],
+      purpleSkillLines: [],
+      stars: 21,
+      starsConfidence: 0.98,
+      potentialTier: 'legendary',
+      potentialTierConfidence: 0.98,
+      jewelSockets: [],
+      hasExpiryBanner: true,
+    });
+    assert.equal(libaeWeapon.isTemporary.value, false);
+    assert.equal(libaeWeapon.expiresAtIso, undefined);
+
+    assert.equal(parseUtcExpiryIso('Duration: 12/14/2026 23:59 UTC'), '2026-12-14T23:59:00Z');
+    assert.equal(parseUtcExpiryIso('3/10/2027 00:00 UTC'), '2027-03-10T00:00:00Z');
+    assert.equal(parseUtcExpiryIso('Available until 2026-12-20'), '2026-12-20T23:59:00Z');
+    assert.equal(parseUtcExpiryIso('Duration: 2026-02-30'), undefined);
+    assert.equal(parseUtcExpiryIso('Invalid date'), undefined);
+    assert.equal(parseUtcExpiryIso(''), undefined);
   });
 });

@@ -25,16 +25,21 @@ export function GearInspectorView({
   const [selectedId, setSelectedId] = useState<string>(
     charState.equipped[0]?.id ?? '',
   );
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
   const [jsonBuffer, setJsonBuffer] = useState<string>('');
   const [jsonMsg, setJsonMsg] = useState<string>('');
   const [newCharName, setNewCharName] = useState<string>('Reboot Mule');
   const [newCharClass, setNewCharClass] = useState<string>('angelic_buster');
   const [newCharMode, setNewCharMode] = useState<'quanah' | 'heroic'>('heroic');
+  const [startEmptyProfile, setStartEmptyProfile] = useState(true);
 
   const selectedItem =
     charState.equipped.find((e) => e.id === selectedId) ?? charState.equipped[0];
   const profile = getClassProfile(charState.classId);
   const primaryStat = profile.primaryStats[0] ?? 'STR';
+
+  const formatUtcShort = (iso?: string) =>
+    iso ? iso.replace('T', ' ').replace(/:00Z$/, ' UTC').replace(/Z$/, ' UTC') : '';
 
   const updateItem = (patch: Partial<EquipmentItem>) => {
     if (!selectedItem) return;
@@ -44,6 +49,30 @@ export function GearInspectorView({
         eq.id === selectedItem.id ? { ...eq, ...patch } : eq,
       ),
     });
+  };
+
+  const handleRemoveItem = (itemId: string) => {
+    const remaining = charState.equipped.filter((eq) => eq.id !== itemId);
+    if (selectedId === itemId) {
+      setSelectedId(remaining[0]?.id ?? '');
+    }
+    onUpdateChar({ ...charState, equipped: remaining });
+  };
+
+  const handleClearAllGear = () => {
+    setSelectedId('');
+    setConfirmClearAll(false);
+    onUpdateChar({ ...charState, equipped: [] });
+  };
+
+  const handleLoadPreset = () => {
+    const presetEquipped =
+      charState.serverMode === 'quanah'
+        ? EREL_QUANAH_PRESET.equipped
+        : ANGELIC_BUSTER_HEROIC_PRESET.equipped;
+    setConfirmClearAll(false);
+    setSelectedId(presetEquipped[0]?.id ?? '');
+    onUpdateChar({ ...charState, equipped: presetEquipped });
   };
 
   const handleExport = () => {
@@ -72,6 +101,7 @@ export function GearInspectorView({
       name: newCharName.trim() || 'New Character',
       classId: newCharClass,
       serverMode: newCharMode,
+      equipped: startEmptyProfile ? [] : base.equipped,
     });
   };
 
@@ -82,76 +112,149 @@ export function GearInspectorView({
         <div className="panel-header">
           <div>
             <h2 className="panel-title">Equipment Matrix ({charState.equipped.length} Slots)</h2>
-            <p className="panel-subtitle">Select any slot to edit stars, spares, potential, or Quanah tags</p>
+            <p className="panel-subtitle">Select any slot to edit stars, spares, potential, expiry, or delete gear</p>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+            {charState.equipped.length > 0 ? (
+              confirmClearAll ? (
+                <>
+                  <button
+                    id="btn-confirm-clear-gear"
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ color: 'var(--accent-terracotta)', borderColor: 'var(--accent-terracotta)' }}
+                    onClick={handleClearAllGear}
+                  >
+                    Confirm Clear All
+                  </button>
+                  <button
+                    id="btn-cancel-clear-gear"
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setConfirmClearAll(false)}
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <button
+                  id="btn-clear-all-gear"
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setConfirmClearAll(true)}
+                >
+                  Clear All Gear
+                </button>
+              )
+            ) : (
+              <button
+                id="btn-load-demo-preset"
+                type="button"
+                className="btn btn-sm"
+                onClick={handleLoadPreset}
+              >
+                Load Demo Preset
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="table-wrap">
-          <table className="data-table">
-            <thead>
-              <tr>
-                <th>Slot</th>
-                <th>Equipment</th>
-                <th className="num">Stars</th>
-                <th>Potential</th>
-                <th className="num">Spares</th>
-                <th>Sockets / Notes</th>
-              </tr>
-            </thead>
-            <tbody>
-              {charState.equipped.map((item) => {
-                const isSelected = selectedItem?.id === item.id;
-                return (
-                  <tr
-                    key={item.id}
-                    onClick={() => setSelectedId(item.id)}
-                    style={{
-                      cursor: 'pointer',
-                      backgroundColor: isSelected ? 'var(--bg-hover)' : undefined,
-                    }}
-                  >
-                    <td style={{ textTransform: 'capitalize' }}>{item.slot}</td>
-                    <td>
-                      <span style={{ fontWeight: 600 }}>{item.name}</span>
-                      {item.isHologram && (
-                        <span className="badge badge-terracotta" style={{ marginLeft: '6px' }}>
-                          Temp Hologram
-                        </span>
-                      )}
-                      {item.isMapaeBadge && (
-                        <span className="badge badge-gold" style={{ marginLeft: '6px' }}>
-                          Mapae
-                        </span>
-                      )}
-                    </td>
-                    <td className="num">{item.stars}★</td>
-                    <td>
-                      <span className="badge">{item.potentialTier}</span>
-                    </td>
-                    <td className="num">{item.ownedSpares}</td>
-                    <td>
-                      {item.socketColors && item.socketColors.length > 0 ? (
-                        <span className="socket-row">
-                          {item.socketColors.map((sc, i) => (
-                            <span
-                              key={i}
-                              className={`dot dot-${sc}`}
-                              title={`Socket #${i + 1}: ${sc}`}
-                            />
-                          ))}
-                        </span>
-                      ) : (
-                        <span style={{ color: 'var(--ink-muted)', fontSize: '11.5px' }}>
-                          Lv.{item.itemLevel}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        {charState.equipped.length === 0 ? (
+          <p style={{ fontSize: '12.5px', color: 'var(--ink-muted)' }}>
+            No equipment loaded for {charState.name}. Use Stream Capture (CV) to scan your own items, or click <strong>Load Demo Preset</strong> above to explore sample calculations.
+          </p>
+        ) : (
+          <div className="table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th>Slot</th>
+                  <th>Equipment</th>
+                  <th className="num">Stars</th>
+                  <th>Potential</th>
+                  <th className="num">Spares</th>
+                  <th>Sockets / Notes</th>
+                  <th></th>
+                </tr>
+              </thead>
+              <tbody>
+                {charState.equipped.map((item) => {
+                  const isSelected = selectedItem?.id === item.id;
+                  return (
+                    <tr
+                      key={item.id}
+                      onClick={() => setSelectedId(item.id)}
+                      style={{
+                        cursor: 'pointer',
+                        backgroundColor: isSelected ? 'var(--bg-hover)' : undefined,
+                      }}
+                    >
+                      <td style={{ textTransform: 'capitalize' }}>{item.slot}</td>
+                      <td>
+                        <span style={{ fontWeight: 600 }}>{item.name}</span>
+                        {item.isHologram && (
+                          <span className="badge badge-terracotta" style={{ marginLeft: '6px' }}>
+                            Temp Hologram
+                          </span>
+                        )}
+                        {item.expiresAtIso && (
+                          <span
+                            className="mono"
+                            style={{ marginLeft: '6px', fontSize: '11px', color: 'var(--accent-terracotta)' }}
+                            title={`Expires at ${item.expiresAtIso}`}
+                          >
+                            {formatUtcShort(item.expiresAtIso)}
+                          </span>
+                        )}
+                        {item.isMapaeBadge && (
+                          <span className="badge badge-gold" style={{ marginLeft: '6px' }}>
+                            Mapae
+                          </span>
+                        )}
+                      </td>
+                      <td className="num">{item.stars}★</td>
+                      <td>
+                        <span className="badge">{item.potentialTier}</span>
+                      </td>
+                      <td className="num">{item.ownedSpares}</td>
+                      <td>
+                        {item.socketColors && item.socketColors.length > 0 ? (
+                          <span className="socket-row">
+                            {item.socketColors.map((sc, i) => (
+                              <span
+                                key={i}
+                                className={`dot dot-${sc}`}
+                                title={`Socket #${i + 1}: ${sc}`}
+                              />
+                            ))}
+                          </span>
+                        ) : (
+                          <span style={{ color: 'var(--ink-muted)', fontSize: '11.5px' }}>
+                            Lv.{item.itemLevel}
+                          </span>
+                        )}
+                      </td>
+                      <td style={{ textAlign: 'right' }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          title={`Remove ${item.name}`}
+                          aria-label={`Remove ${item.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRemoveItem(item.id);
+                          }}
+                        >
+                          Remove
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
       </section>
 
       {/* Right Column: Selected Item Inspector + Stat Reconciliation + JSON */}
@@ -165,6 +268,15 @@ export function GearInspectorView({
                   {selectedItem.slot.toUpperCase()} · Lv.{selectedItem.itemLevel}
                 </p>
               </div>
+              <button
+                id="btn-delete-selected-item"
+                type="button"
+                className="btn btn-sm"
+                style={{ color: 'var(--accent-terracotta)' }}
+                onClick={() => handleRemoveItem(selectedItem.id)}
+              >
+                Delete Item
+              </button>
             </div>
 
             <div className="field-row">
@@ -230,6 +342,36 @@ export function GearInspectorView({
                   }
                 />
               </div>
+              <div className="field">
+                <label htmlFor="edit-expires-utc">Expires (UTC)</label>
+                <input
+                  id="edit-expires-utc"
+                  type="datetime-local"
+                  className="input"
+                  value={selectedItem.expiresAtIso ? selectedItem.expiresAtIso.slice(0, 16) : ''}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    updateItem({
+                      expiresAtIso: v ? `${v}:00Z` : undefined,
+                      isHologram: v ? true : selectedItem.isHologram,
+                    });
+                  }}
+                />
+              </div>
+              <label className="checkbox-label" style={{ alignSelf: 'flex-end' }}>
+                <input
+                  id="chk-temp-hologram"
+                  type="checkbox"
+                  checked={Boolean(selectedItem.isHologram)}
+                  onChange={(e) =>
+                    updateItem({
+                      isHologram: e.target.checked,
+                      expiresAtIso: e.target.checked ? selectedItem.expiresAtIso : undefined,
+                    })
+                  }
+                />
+                Temp Hologram
+              </label>
             </div>
 
             <div className="divider" />
@@ -373,6 +515,15 @@ export function GearInspectorView({
                 <option value="quanah">Quanah</option>
               </select>
             </div>
+            <label className="checkbox-label">
+              <input
+                id="chk-start-empty-gear"
+                type="checkbox"
+                checked={startEmptyProfile}
+                onChange={(e) => setStartEmptyProfile(e.target.checked)}
+              />
+              Start with empty gear (for Stream Capture)
+            </label>
             <button type="button" className="btn" onClick={handleCreateCharacter}>
               Add Profile
             </button>

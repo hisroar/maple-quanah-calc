@@ -351,6 +351,7 @@ async function analyzeTooltipRegion(
     let bodyLines: readonly string[] = [];
     let potentialLinesRaw: readonly string[] = [];
     let slotHintLines: readonly string[] = [];
+    let expiryLines: readonly string[] = [];
 
     if (options.ocrFallback) {
       const [tLines, bLines, pLines, sLines] = await Promise.all([
@@ -363,6 +364,17 @@ async function analyzeTooltipRegion(
       bodyLines = bLines;
       potentialLinesRaw = pLines;
       slotHintLines = sLines;
+
+      if (iconBox && /\[?\s*hologram\s*\]?/i.test(titleLines.join(' '))) {
+        const subY = titleRect.y + titleRect.height;
+        const subH = iconBox.y - subY;
+        if (subH >= 10) {
+          expiryLines = await options.ocrFallback(
+            { x: innerX, y: subY, width: innerW, height: subH },
+            'title',
+          );
+        }
+      }
     } else {
       titleLines = recognizeBitmapTextLines(frame, titleRect, DEFAULT_TEXT_MASK, k);
       bodyLines = recognizeBitmapTextLines(frame, bodyRect, DEFAULT_TEXT_MASK, k);
@@ -381,7 +393,7 @@ async function analyzeTooltipRegion(
       potentialTierConfidence: potTierRes.confidence,
       jewelSockets,
       hasExpiryBanner: expiryRes.hasExpiryWarning,
-      expiryLines: [],
+      expiryLines,
     });
   }
 

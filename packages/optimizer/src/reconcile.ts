@@ -1,4 +1,5 @@
 import {
+  QUANAH_LIBAE_SKILL_SLOTS,
   QUANAH_MAPAE_MODULES,
   QUANAH_WORLD_BUFF,
   getClassProfile,
@@ -26,10 +27,14 @@ import {
   type PrismaticSkillBonus,
 } from '@maple-opt/quanah-rules';
 import { getHeroicPassiveFdPct } from '@maple-opt/heroic-rules';
-import type { CharacterState, ReconciledCharacter } from './types.ts';
+import type {
+  CharacterState,
+  EquipmentItem,
+  ReconciledCharacter,
+} from './types.ts';
 
 const ALL_STAT_TYPES: readonly StatType[] = ['STR', 'DEX', 'INT', 'LUK', 'HP'];
-const LIBAE_SLOT_SET = new Set<string>(['hat', 'top', 'bottom', 'shoes', 'gloves', 'cape']);
+const LIBAE_SLOT_SET = new Set<string>(QUANAH_LIBAE_SKILL_SLOTS);
 
 function addIntoStatMap(target: Record<StatType, number>, src?: StatMap): void {
   if (!src) return;
@@ -160,7 +165,7 @@ export function buildCharacterSnapshotParts(state: CharacterState): SnapshotBuil
     }
 
     if (state.serverMode === 'quanah') {
-      if (item.socketedJewels) {
+      if (item.socketedJewels && LIBAE_SLOT_SET.has(item.slot)) {
         for (const j of item.socketedJewels) {
           if (j) equippedJewels.push(j);
         }
@@ -390,5 +395,39 @@ export function reconcileCharacterState(
     calibrationFactor,
     cpBaseline,
     hiddenQuanahFdPct,
+  };
+}
+
+export function isEquipmentExpired(
+  item: EquipmentItem,
+  nowMs = Date.now(),
+): boolean {
+  if (!item.expiresAtIso) return false;
+  const ms = Date.parse(item.expiresAtIso);
+  return Number.isFinite(ms) && nowMs >= ms;
+}
+
+export function pruneExpiredEquipment(
+  charState: CharacterState,
+  nowMs = Date.now(),
+): {
+  readonly state: CharacterState;
+  readonly removed: readonly EquipmentItem[];
+} {
+  const kept: EquipmentItem[] = [];
+  const removed: EquipmentItem[] = [];
+  for (const item of charState.equipped) {
+    if (isEquipmentExpired(item, nowMs)) {
+      removed.push(item);
+    } else {
+      kept.push(item);
+    }
+  }
+  if (removed.length === 0) {
+    return { state: charState, removed: [] };
+  }
+  return {
+    state: { ...charState, equipped: kept },
+    removed,
   };
 }

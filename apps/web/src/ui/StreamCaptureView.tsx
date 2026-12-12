@@ -1,5 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { EquipSlot, PotentialTier } from '@maple-opt/rate-data';
+import {
+  QUANAH_LIBAE_SKILL_SLOTS,
+  type EquipSlot,
+  type PotentialTier,
+} from '@maple-opt/rate-data';
 import type {
   CvFrameResult,
   ParsedStatWindow,
@@ -29,8 +33,14 @@ interface ReviewItem {
   readonly potentialTier: PotentialTier | 'none';
   readonly confidence: number;
   readonly level: 'green' | 'amber' | 'red';
+  readonly expiresAtIso?: string;
   readonly tooltip?: ParsedTooltipItem;
   readonly statWindow?: ParsedStatWindow;
+}
+
+const LIBAE_SLOT_SET = new Set<string>(QUANAH_LIBAE_SKILL_SLOTS);
+function isLibaeSlot(slot: EquipSlot | 'unknown'): boolean {
+  return LIBAE_SLOT_SET.has(slot);
 }
 
 const CHECKLIST_SLOTS: readonly EquipSlot[] = [
@@ -66,6 +76,7 @@ export function StreamCaptureView({
   const [streaming, setStreaming] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [incrementalOnly, setIncrementalOnly] = useState(true);
+  const [confirmClearGear, setConfirmClearGear] = useState(false);
   const [devices, setDevices] = useState<readonly MediaDeviceInfo[]>([]);
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [statusMsg, setStatusMsg] = useState(
@@ -90,6 +101,17 @@ export function StreamCaptureView({
   const [lastRawLines, setLastRawLines] = useState<readonly string[]>([]);
   const [reviewQueue, setReviewQueue] = useState<ReviewItem[]>([]);
   const [capturedSlots, setCapturedSlots] = useState<Set<string>>(() => new Set());
+
+  const slotCounts = new Map<EquipSlot, number>();
+  for (const eq of charState.equipped) {
+    slotCounts.set(eq.slot, (slotCounts.get(eq.slot) ?? 0) + 1);
+  }
+  const presentSlots = CHECKLIST_SLOTS.filter(
+    (slot) => (slotCounts.get(slot) ?? 0) > 0,
+  ).length;
+  const statCalibrated =
+    capturedSlots.has('stat_window') ||
+    Boolean(charState.observedStats?.combatPower);
 
   const drawOverlayAndPreview = (t: CaptureTelemetry) => {
     const canvas = canvasRef.current;
@@ -245,6 +267,7 @@ export function StreamCaptureView({
               potentialTier: tt.potentialTier.value,
               confidence: tt.overallConfidence,
               level,
+              expiresAtIso: tt.expiresAtIso,
               tooltip: tt,
             };
             setReviewQueue((prev) => [entry, ...prev].slice(0, 12));
@@ -364,7 +387,18 @@ export function StreamCaptureView({
 
     if (rev.tooltip && rev.slot !== 'unknown') {
       const tt = rev.tooltip;
-      const existing = charState.equipped.find((eq) => eq.slot === rev.slot);
+      const allowLibaeExtras = isLibaeSlot(rev.slot);
+      const multiSlotCap = rev.slot === 'ring' ? 4 : rev.slot === 'pendant' ? 2 : 1;
+      const sameSlotItems = charState.equipped.filter((eq) => eq.slot === rev.slot);
+      const matchedByName = sameSlotItems.find(
+        (eq) => eq.name.toLowerCase() === rev.name.trim().toLowerCase(),
+      );
+      const existing =
+        multiSlotCap > 1
+          ? matchedByName ??
+            (sameSlotItems.length >= multiSlotCap ? sameSlotItems[0] : undefined)
+          : sameSlotItems[0];
+
       const nextEquip: EquipmentItem = {
         id: existing?.id ?? `scan-${rev.slot}-${Date.now()}`,
         name: rev.name,
@@ -388,16 +422,21 @@ export function StreamCaptureView({
         ownedSpares: existing?.ownedSpares ?? 0,
         isLibae: /libae/i.test(rev.name) || existing?.isLibae,
         isHologram: tt.isTemporary.value || existing?.isHologram,
+        expiresAtIso: tt.isTemporary.value
+          ? (rev.expiresAtIso ?? existing?.expiresAtIso)
+          : undefined,
         isMapaeBadge: /mapae/i.test(rev.name) || existing?.isMapaeBadge,
-        equipSkills:
-          tt.equipSkills.length > 0
+        equipSkills: allowLibaeExtras
+          ? tt.equipSkills.length > 0
             ? tt.equipSkills.map((s) => s.value)
-            : existing?.equipSkills,
-        socketColors:
-          tt.jewelSockets.length > 0
+            : existing?.equipSkills
+          : undefined,
+        socketColors: allowLibaeExtras
+          ? tt.jewelSockets.length > 0
             ? tt.jewelSockets.map((s) => s.color)
-            : existing?.socketColors,
-        socketedJewels: existing?.socketedJewels,
+            : existing?.socketColors
+          : undefined,
+        socketedJewels: allowLibaeExtras ? existing?.socketedJewels : undefined,
         spareCategory: existing?.spareCategory,
       };
 
@@ -682,12 +721,26 @@ export function StreamCaptureView({
 
                   {rev.tooltip && (
                     <div style={{ fontSize: '11.5px', color: 'var(--ink-secondary)', marginBottom: '8px' }}>
-                      {rev.tooltip.equipSkills.length > 0 && (
+                      {rev.tooltip.potentialLines.length > 0 ? (
+                        <div className="mono" style={{ fontSize: '11px', marginBottom: '4px' }}>
+                          <strong>Potentials:</strong>{' '}
+                          {rev.tooltip.potentialLines
+                            .map((p) => p.value.label ?? `${p.value.statKind} +${p.value.value}`)
+                            .join(' · ')}
+                        </div>
+                      ) : (
+                        rev.potentialTier !== 'none' && (
+                          <div style={{ color: 'var(--ink-muted)', marginBottom: '4px' }}>
+                            Potentials: (no lines parsed)
+                          </div>
+                        )
+                      )}
+                      {isLibaeSlot(rev.slot) && rev.tooltip.equipSkills.length > 0 && (
                         <div>
                           Skills: {rev.tooltip.equipSkills.map((s) => s.value).join(', ')}
                         </div>
                       )}
-                      {rev.tooltip.jewelSockets.length > 0 && (
+                      {isLibaeSlot(rev.slot) && rev.tooltip.jewelSockets.length > 0 && (
                         <div className="socket-row" style={{ marginTop: '4px' }}>
                           Sockets:{' '}
                           {rev.tooltip.jewelSockets.map((s, si) => (
@@ -697,7 +750,11 @@ export function StreamCaptureView({
                       )}
                       {rev.tooltip.isTemporary.value && (
                         <div style={{ color: 'var(--accent-terracotta)' }}>
-                          Temporary expiry flagged ({rev.tooltip.expiryText})
+                          Temporary Hologram (
+                          {rev.expiresAtIso
+                            ? `Expires: ${rev.expiresAtIso.replace('T', ' ').replace(':00Z', ' UTC')}`
+                            : rev.tooltip.expiryText ?? 'expiry unparsed'}
+                          )
                         </div>
                       )}
                     </div>
@@ -730,28 +787,68 @@ export function StreamCaptureView({
           <div>
             <h2 className="panel-title">Guided Capture Checklist</h2>
             <p className="panel-subtitle">
-              Captured {capturedSlots.size} / {CHECKLIST_SLOTS.length + 1} views this session
+              {presentSlots} / {CHECKLIST_SLOTS.length} equipment slots on character sheet · Stat Window{' '}
+              {statCalibrated ? 'calibrated' : 'pending'}
             </p>
           </div>
+          {charState.equipped.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              {confirmClearGear ? (
+                <>
+                  <button
+                    id="btn-capture-confirm-clear-gear"
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ color: 'var(--accent-terracotta)', borderColor: 'var(--accent-terracotta)' }}
+                    onClick={() => {
+                      onUpdateChar({ ...charState, equipped: [] });
+                      setConfirmClearGear(false);
+                      setStatusMsg(`Cleared all equipped gear from ${charState.name}.`);
+                    }}
+                  >
+                    Confirm Clear All
+                  </button>
+                  <button
+                    id="btn-capture-cancel-clear-gear"
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setConfirmClearGear(false)}
+                  >
+                    Cancel
+                  </button>
+                </>
+              ) : (
+                <button
+                  id="btn-capture-clear-gear"
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setConfirmClearGear(true)}
+                >
+                  Clear All Gear
+                </button>
+              )}
+            </div>
+          )}
         </div>
         <div className="checklist-grid">
           <div className="checklist-cell">
             <strong>Stat Window</strong>
             <span
               className={`badge ${
-                capturedSlots.has('stat_window') ? 'badge-emerald' : ''
+                statCalibrated ? 'badge-emerald' : ''
               }`}
             >
-              {capturedSlots.has('stat_window') ? 'Scanned' : 'Pending'}
+              {statCalibrated ? 'Calibrated' : 'Pending'}
             </span>
           </div>
           {CHECKLIST_SLOTS.map((slot) => {
-            const done = capturedSlots.has(slot);
+            const count = slotCounts.get(slot) ?? 0;
+            const onSheet = count > 0;
             return (
               <div key={slot} className="checklist-cell">
                 <strong style={{ textTransform: 'capitalize' }}>{slot}</strong>
-                <span className={`badge ${done ? 'badge-emerald' : ''}`}>
-                  {done ? 'Captured' : 'Pending'}
+                <span className={`badge ${onSheet ? 'badge-emerald' : ''}`}>
+                  {onSheet ? (count > 1 ? `On Sheet ×${count}` : 'On Sheet') : 'Missing'}
                 </span>
               </div>
             );

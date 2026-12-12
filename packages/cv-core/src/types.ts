@@ -72,6 +72,7 @@ export interface ParsedTooltipItem {
   readonly jewelSockets: readonly JewelSocketRead[];
   readonly isTemporary: ConfidenceField<boolean>;
   readonly expiryText?: string;
+  readonly expiresAtIso?: string;
   readonly checksumFailures: number;
   readonly checksumRepairs: number;
   readonly overallConfidence: number;

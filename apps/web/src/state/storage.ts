@@ -1,3 +1,4 @@
+import { QUANAH_LIBAE_SKILL_SLOTS } from '@maple-opt/rate-data';
 import {
   ANGELIC_BUSTER_HEROIC_PRESET,
   DEFAULT_HEROIC_FARM_RATES,
@@ -13,6 +14,39 @@ export interface WorkspaceSnapshot {
   readonly activeCharacterId: string;
   readonly quanahFarmRates: FarmRates;
   readonly heroicFarmRates: FarmRates;
+}
+
+const LIBAE_SLOT_SET = new Set<string>(QUANAH_LIBAE_SKILL_SLOTS);
+
+export function sanitizeCharacterEquipment(
+  charState: CharacterState,
+): CharacterState {
+  let changed = false;
+  const cleaned = charState.equipped.map((item) => {
+    if (LIBAE_SLOT_SET.has(item.slot)) return item;
+    if (
+      item.socketColors !== undefined ||
+      item.socketedJewels !== undefined ||
+      item.equipSkills !== undefined
+    ) {
+      changed = true;
+      return {
+        ...item,
+        socketColors: undefined,
+        socketedJewels: undefined,
+        equipSkills: undefined,
+      };
+    }
+    return item;
+  });
+  return changed ? { ...charState, equipped: cleaned } : charState;
+}
+
+function sanitizeWorkspace(snap: WorkspaceSnapshot): WorkspaceSnapshot {
+  return {
+    ...snap,
+    characters: snap.characters.map(sanitizeCharacterEquipment),
+  };
 }
 
 const DB_NAME = 'maple-opt-db';
@@ -63,7 +97,7 @@ export async function loadWorkspace(): Promise<WorkspaceSnapshot> {
         getReq.onerror = () => resolve(undefined);
       });
       if (val && Array.isArray(val.characters) && val.characters.length > 0) {
-        return val;
+        return sanitizeWorkspace(val);
       }
     } catch {
       // fall through to localStorage
@@ -75,7 +109,7 @@ export async function loadWorkspace(): Promise<WorkspaceSnapshot> {
     if (raw) {
       const parsed = JSON.parse(raw) as WorkspaceSnapshot;
       if (parsed && Array.isArray(parsed.characters) && parsed.characters.length > 0) {
-        return parsed;
+        return sanitizeWorkspace(parsed);
       }
     }
   } catch {
@@ -121,9 +155,9 @@ export function importCharacterJson(rawJson: string): CharacterState {
   ) {
     throw new Error('Invalid character JSON format.');
   }
-  return {
+  return sanitizeCharacterEquipment({
     ...EREL_QUANAH_PRESET,
     ...parsed,
     id: parsed.id ?? `imported-${Date.now()}`,
-  } as CharacterState;
+  } as CharacterState);
 }
