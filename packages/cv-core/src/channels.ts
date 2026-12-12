@@ -28,10 +28,49 @@ export function rgbToHsv(
   return { h, s, v: max };
 }
 
-function isStarPixel(r: number, g: number, b: number): boolean {
-  const isGold = r >= 185 && g >= 135 && b <= 115 && r - b >= 75;
-  const isBlue = b >= 175 && g >= 120 && r <= 115 && b - r >= 65;
-  return isGold || isBlue;
+function classifyStarPixel(
+  r: number,
+  g: number,
+  b: number,
+): 'gold' | 'blue' | null {
+  if (
+    r >= 185 &&
+    g >= 155 &&
+    b <= 70 &&
+    r - g <= 60 &&
+    g - b >= 100 &&
+    r - b >= 120
+  ) {
+    return 'gold';
+  }
+  if (b >= 175 && g >= 120 && r <= 115 && b - r >= 65) {
+    return 'blue';
+  }
+  return null;
+}
+
+interface StarComponent {
+  readonly cx: number;
+  readonly cy: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly area: number;
+  readonly color: 'gold' | 'blue';
+}
+
+interface StarRowCluster {
+  readonly color: 'gold' | 'blue';
+  readonly count: number;
+  readonly meanY: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly meanX: number;
+  readonly medianArea: number;
+}
+
+function medianOf(values: readonly number[]): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)] ?? 0;
 }
 
 export function countHeaderStars(
@@ -59,8 +98,11 @@ export function countHeaderStars(
     const rowOff = (ry + y) * frame.width;
     for (let x = 0; x < rw; x++) {
       const idx = (rowOff + rx + x) * 4;
-      if (isStarPixel(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+      const cls = classifyStarPixel(data[idx]!, data[idx + 1]!, data[idx + 2]!);
+      if (cls === 'gold') {
         mask[y * rw + x] = 1;
+      } else if (cls === 'blue') {
+        mask[y * rw + x] = 2;
       }
     }
   }
@@ -68,19 +110,20 @@ export function countHeaderStars(
   const visited = new Uint8Array(rw * rh);
   const effScale = Math.max(0.45, Math.min(2.2, rw / 310 || dpiScale));
   const minArea = Math.max(5, Math.floor(9 * effScale * effScale));
-  const maxArea = Math.floor(320 * Math.max(1, dpiScale) * Math.max(1, dpiScale));
-  const starCentersY: number[] = [];
-  let minStarLocalY = Number.POSITIVE_INFINITY;
-  let maxStarLocalY = -1;
+  const maxArea = Math.max(24, Math.floor(95 * effScale * effScale));
+  const maxDim = Math.max(10, Math.round(rw * 0.044));
+  const comps: StarComponent[] = [];
 
   for (let y = 0; y < rh; y++) {
     for (let x = 0; x < rw; x++) {
       const start = y * rw + x;
-      if (!mask[start] || visited[start]) continue;
+      const colorCode = mask[start]!;
+      if (!colorCode || visited[start]) continue;
 
       const queue: number[] = [start];
       visited[start] = 1;
       let area = 0;
+      let sumX = 0;
       let sumY = 0;
       let minX = x;
       let maxX = x;
@@ -92,6 +135,7 @@ export function countHeaderStars(
         const cx = cur % rw;
         const cy = (cur - cx) / rw;
         area++;
+        sumX += cx;
         sumY += cy;
         if (cx < minX) minX = cx;
         if (cx > maxX) maxX = cx;
@@ -105,7 +149,7 @@ export function countHeaderStars(
           cy + 1 < rh ? cur + rw : -1,
         ];
         for (const nb of nbs) {
-          if (nb >= 0 && mask[nb] && !visited[nb]) {
+          if (nb >= 0 && mask[nb] === colorCode && !visited[nb]) {
             visited[nb] = 1;
             queue.push(nb);
           }
@@ -115,35 +159,170 @@ export function countHeaderStars(
       const bw = maxX - minX + 1;
       const bh = maxY - minY + 1;
       const aspect = bw / Math.max(1, bh);
-      if (area >= minArea && area <= maxArea && aspect >= 0.4 && aspect <= 2.4) {
-        starCentersY.push(sumY / area);
-        if (minY < minStarLocalY) minStarLocalY = minY;
-        if (maxY > maxStarLocalY) maxStarLocalY = maxY;
+      const compCx = sumX / Math.max(1, area);
+      if (
+        area >= minArea &&
+        area <= maxArea &&
+        bw <= maxDim &&
+        bh <= maxDim &&
+        aspect >= 0.4 &&
+        aspect <= 2.4 &&
+        compCx >= rw * 0.1 &&
+        compCx <= rw * 0.9
+      ) {
+        comps.push({
+          cx: compCx,
+          cy: sumY / area,
+          minY,
+          maxY,
+          area,
+          color: colorCode === 1 ? 'gold' : 'blue',
+        });
       }
     }
   }
 
-  if (starCentersY.length === 0) {
+  if (comps.length === 0) {
     return { stars: 0, rows: 0, confidence: 0.9 };
   }
 
-  starCentersY.sort((a, b) => a - b);
-  let rows = 1;
-  const rowGapThreshold = Math.max(4, 8 * effScale);
-  for (let i = 1; i < starCentersY.length; i++) {
-    if (starCentersY[i]! - starCentersY[i - 1]! > rowGapThreshold) {
-      rows++;
+  const rowGapThreshold = Math.max(4, 7 * effScale);
+  const allRows: StarRowCluster[] = [];
+
+  for (const color of ['gold', 'blue'] as const) {
+    const colorComps = comps
+      .filter((c) => c.color === color)
+      .sort((a, b) => a.cy - b.cy);
+    if (colorComps.length === 0) continue;
+
+    const rawGroups: StarComponent[][] = [];
+    let curGroup: StarComponent[] = [colorComps[0]!];
+    let curMeanY = colorComps[0]!.cy;
+
+    for (let i = 1; i < colorComps.length; i++) {
+      const c = colorComps[i]!;
+      if (c.cy - curMeanY > rowGapThreshold) {
+        rawGroups.push(curGroup);
+        curGroup = [c];
+        curMeanY = c.cy;
+      } else {
+        curMeanY = (curMeanY * curGroup.length + c.cy) / (curGroup.length + 1);
+        curGroup.push(c);
+      }
+    }
+    rawGroups.push(curGroup);
+
+    for (const grp of rawGroups) {
+      let kept = grp;
+      if (kept.length >= 3) {
+        const med = medianOf(kept.map((c) => c.area));
+        kept = kept.filter((c) => c.area >= med * 0.35 && c.area <= med * 2.5);
+      }
+      if (kept.length === 0) continue;
+      const medArea = medianOf(kept.map((c) => c.area));
+      if (kept.length > 15) {
+        kept = [...kept]
+          .sort(
+            (a, b) =>
+              Math.abs(a.area - medArea) - Math.abs(b.area - medArea) ||
+              Math.abs(a.cx - rw * 0.5) - Math.abs(b.cx - rw * 0.5),
+          )
+          .slice(0, 15);
+      }
+      const meanY = kept.reduce((s, c) => s + c.cy, 0) / kept.length;
+      const meanX = kept.reduce((s, c) => s + c.cx, 0) / kept.length;
+      const minY = Math.min(...kept.map((c) => c.minY));
+      const maxY = Math.max(...kept.map((c) => c.maxY));
+      allRows.push({
+        color,
+        count: kept.length,
+        meanY,
+        minY,
+        maxY,
+        meanX,
+        medianArea: medArea,
+      });
     }
   }
 
-  const stars = Math.min(30, starCentersY.length);
-  const confidence = stars > 0 ? 0.98 : 0.9;
+  if (allRows.length === 0) {
+    return { stars: 0, rows: 0, confidence: 0.9 };
+  }
+
+  interface BlockCandidate {
+    readonly color: 'gold' | 'blue';
+    readonly total: number;
+    readonly rows: number;
+    readonly minStarLocalY: number;
+    readonly maxStarLocalY: number;
+    readonly meanX: number;
+  }
+
+  const candidates: BlockCandidate[] = [];
+  const minPairDy = Math.max(6, rw * 0.032);
+  const maxPairDy = Math.max(18, rw * 0.095);
+
+  for (const r1 of allRows) {
+    candidates.push({
+      color: r1.color,
+      total: r1.count,
+      rows: 1,
+      minStarLocalY: r1.minY,
+      maxStarLocalY: r1.maxY,
+      meanX: r1.meanX,
+    });
+  }
+
+  for (const color of ['gold', 'blue'] as const) {
+    const rows = allRows.filter((r) => r.color === color);
+    for (let i = 0; i < rows.length; i++) {
+      const r1 = rows[i]!;
+      if (r1.count < 12 || r1.count > 15) continue;
+      for (let j = i + 1; j < rows.length; j++) {
+        const r2 = rows[j]!;
+        if (r2.meanY <= r1.meanY) continue;
+        if (r2.count < 1 || r2.count > r1.count) continue;
+        const dy = r2.meanY - r1.meanY;
+        if (dy < minPairDy || dy > maxPairDy) continue;
+        if (
+          r2.medianArea < r1.medianArea * 0.35 ||
+          r2.medianArea > r1.medianArea * 2.5
+        ) {
+          continue;
+        }
+        candidates.push({
+          color,
+          total: r1.count + r2.count,
+          rows: 2,
+          minStarLocalY: r1.minY,
+          maxStarLocalY: r2.maxY,
+          meanX: (r1.meanX + r2.meanX) / 2,
+        });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => {
+    if (b.total !== a.total) return b.total - a.total;
+    if (a.color !== b.color) return a.color === 'gold' ? -1 : 1;
+    const centerDiff =
+      Math.abs(a.meanX - rw * 0.5) - Math.abs(b.meanX - rw * 0.5);
+    if (Math.abs(centerDiff) > 4) return centerDiff;
+    return b.minStarLocalY - a.minStarLocalY;
+  });
+
+  const best = candidates[0];
+  if (!best || best.total === 0) {
+    return { stars: 0, rows: 0, confidence: 0.9 };
+  }
+
+  const stars = Math.min(30, best.total);
   return {
     stars,
-    rows,
-    confidence,
-    minStarY: ry + minStarLocalY,
-    maxStarY: ry + maxStarLocalY,
+    rows: best.rows,
+    confidence: 0.98,
+    minStarY: ry + best.minStarLocalY,
+    maxStarY: ry + best.maxStarLocalY,
   };
 }
 

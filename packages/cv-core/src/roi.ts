@@ -44,7 +44,14 @@ function isGmsStatSlate(r: number, g: number, b: number): boolean {
 }
 
 function isGmsGoldStar(r: number, g: number, b: number): boolean {
-  return r >= 190 && g >= 150 && b <= 95 && r - b >= 100;
+  return (
+    r >= 185 &&
+    g >= 155 &&
+    b <= 70 &&
+    r - g <= 60 &&
+    g - b >= 100 &&
+    r - b >= 120
+  );
 }
 
 function rectsOverlap(a: Rect, b: Rect, minIou = 0.25): boolean {
@@ -485,24 +492,29 @@ function buildTooltipFromCenterAnchor(
   anchorY: number,
   isStarAnchor: boolean,
   blockedRects: readonly Rect[],
+  expectedIconLeftX?: number,
 ): { readonly tooltip: DetectedTooltip; readonly stars: number } | null {
   const { width: w, height: h, data } = frame;
   const nomW = Math.round(w * 0.169);
 
-  const probeY0 = anchorY + Math.max(12, Math.round(nomW * 0.08));
-  const probeY1 = Math.min(h - 8, anchorY + Math.round(nomW * 1.45));
+  const probeY0 = isStarAnchor
+    ? anchorY + Math.max(12, Math.round(nomW * 0.08))
+    : Math.max(0, anchorY - Math.round(nomW * 0.28));
+  const probeY1 = isStarAnchor
+    ? Math.min(h - 8, anchorY + Math.round(nomW * 1.45))
+    : Math.min(h - 8, anchorY + Math.round(nomW * 0.72));
 
   const seamL = findVerticalTooltipSeam(
     frame,
     cx - nomW * 0.65,
-    cx - nomW * 0.34,
+    cx - nomW * 0.22,
     probeY0,
     probeY1,
     true,
   );
   const seamR = findVerticalTooltipSeam(
     frame,
-    cx + nomW * 0.34,
+    cx + nomW * 0.22,
     cx + nomW * 0.65,
     probeY0,
     probeY1,
@@ -525,7 +537,7 @@ function buildTooltipFromCenterAnchor(
   }
 
   const tw = x1 - x0 + 1;
-  if (tw < w * 0.14 || tw > w * 0.22) return null;
+  if (tw < w * 0.145 || tw > w * 0.205) return null;
 
   // Verify the anchor band itself rests on dark-slate interior (rejects white inventory portrait)
   const starBandTop = Math.max(0, anchorY - 4);
@@ -555,9 +567,13 @@ function buildTooltipFromCenterAnchor(
 
   // Refine top edge y0
   let y0 = anchorY;
-  const maxUp = isStarAnchor ? Math.round(tw * 0.12) : Math.round(tw * 0.45);
+  const maxUp = isStarAnchor ? Math.round(tw * 0.12) : Math.round(tw * 0.58);
   const scanLeft = x0 + Math.round(tw * 0.1);
   const scanRight = x1 - Math.round(tw * 0.1);
+  const gapLeft = x0 + Math.round(tw * 0.3);
+  const gapRight = x0 + Math.round(tw * 0.46);
+  const nonSlateLimit = isStarAnchor ? 2 : 3;
+  const slateFracThresh = isStarAnchor ? 0.35 : 0.26;
   let nonSlateStreak = 0;
 
   for (let y = anchorY; y >= Math.max(0, anchorY - maxUp); y--) {
@@ -570,11 +586,27 @@ function buildTooltipFromCenterAnchor(
         slateCnt++;
       }
     }
-    const frac = tot > 0 ? slateCnt / tot : 0;
-    if (frac < 0.35) {
+    let insideRow = tot > 0 && slateCnt / tot >= slateFracThresh;
+
+    if (!insideRow && !isStarAnchor && anchorY - y <= Math.round(tw * 0.28)) {
+      let gapSlate = 0;
+      let gapTot = 0;
+      for (let x = gapLeft; x <= gapRight; x += 2) {
+        gapTot++;
+        const idx = (y * w + x) * 4;
+        if (isGmsDarkSlate(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+          gapSlate++;
+        }
+      }
+      if (gapTot > 0 && gapSlate / gapTot >= 0.5) {
+        insideRow = true;
+      }
+    }
+
+    if (!insideRow) {
       nonSlateStreak++;
-      if (nonSlateStreak >= 2) {
-        y0 = y + 2;
+      if (nonSlateStreak >= nonSlateLimit) {
+        y0 = y + nonSlateLimit;
         break;
       }
     } else {
@@ -626,19 +658,39 @@ function buildTooltipFromCenterAnchor(
     return null;
   }
 
-  // Verify substantial dark-slate interior
-  let interiorSlate = 0;
-  let interiorTot = 0;
-  for (let y = y0 + Math.round(tw * 0.28); y < y1 - 8; y += Math.max(6, Math.floor(th / 24))) {
-    for (let x = x0 + Math.round(tw * 0.36); x < x1 - 8; x += Math.max(6, Math.floor(tw / 14))) {
-      interiorTot++;
+  // Verify substantial dark-slate interior in BOTH left and right halves
+  const stepY = Math.max(6, Math.floor(th / 24));
+  const stepX = Math.max(4, Math.floor(tw / 24));
+  let leftSlate = 0;
+  let leftTot = 0;
+  for (let y = y0 + Math.round(tw * 0.46); y < y1 - 8; y += stepY) {
+    for (let x = x0 + Math.round(tw * 0.06); x < x0 + Math.round(tw * 0.44); x += stepX) {
+      leftTot++;
       const idx = (y * w + x) * 4;
       if (isGmsDarkSlate(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
-        interiorSlate++;
+        leftSlate++;
       }
     }
   }
-  if (interiorTot === 0 || interiorSlate / interiorTot < 0.42) return null;
+  let rightSlate = 0;
+  let rightTot = 0;
+  for (let y = y0 + Math.round(tw * 0.28); y < y1 - 8; y += stepY) {
+    for (let x = x0 + Math.round(tw * 0.44); x < x1 - 8; x += stepX) {
+      rightTot++;
+      const idx = (y * w + x) * 4;
+      if (isGmsDarkSlate(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+        rightSlate++;
+      }
+    }
+  }
+  if (
+    leftTot === 0 ||
+    leftSlate / leftTot < 0.42 ||
+    rightTot === 0 ||
+    rightSlate / rightTot < 0.42
+  ) {
+    return null;
+  }
 
   const dpiScale = Math.max(0.55, tw / 320);
   let countedStars = 0;
@@ -646,7 +698,7 @@ function buildTooltipFromCenterAnchor(
     const preStarY = Math.max(0, Math.min(y0, anchorY - Math.round(tw * 0.08)));
     const starRes = countHeaderStars(
       frame,
-      { x: x0, y: preStarY, width: tw, height: Math.max(16, Math.round(tw * 0.15)) },
+      { x: x0, y: preStarY, width: tw, height: Math.max(20, Math.round(tw * 0.22)) },
       dpiScale,
     );
     countedStars = starRes.stars;
@@ -663,7 +715,7 @@ function buildTooltipFromCenterAnchor(
       }
       const recount = countHeaderStars(
         frame,
-        { x: x0, y: y0, width: tw, height: Math.max(16, Math.round(tw * 0.15)) },
+        { x: x0, y: y0, width: tw, height: Math.max(16, Math.round(tw * 0.145)) },
         dpiScale,
       );
       if (recount.stars >= 5) {
@@ -673,6 +725,21 @@ function buildTooltipFromCenterAnchor(
   }
 
   const iconBoxRect = locateIconBoxInTooltip(frame, rect);
+  if (!isStarAnchor) {
+    if (!iconBoxRect) return null;
+    if (
+      anchorY < iconBoxRect.y - 6 ||
+      anchorY > iconBoxRect.y + iconBoxRect.height + 6
+    ) {
+      return null;
+    }
+    if (
+      expectedIconLeftX !== undefined &&
+      Math.abs(iconBoxRect.x - expectedIconLeftX) > Math.max(10, Math.round(tw * 0.08))
+    ) {
+      return null;
+    }
+  }
 
   return {
     tooltip: {
@@ -770,7 +837,13 @@ function detectGmsEquipmentTooltips(
     }
   }
 
-  candidates.sort((a, b) => b.stars - a.stars || a.tooltip.rect.y - b.tooltip.rect.y);
+  const nomW = Math.round(w * 0.169);
+  candidates.sort(
+    (a, b) =>
+      b.stars - a.stars ||
+      Math.abs(a.tooltip.rect.width - nomW) - Math.abs(b.tooltip.rect.width - nomW) ||
+      a.tooltip.rect.y - b.tooltip.rect.y,
+  );
   const results: DetectedTooltip[] = [];
   for (const c of candidates) {
     if (!results.some((r) => rectsOverlap(r.rect, c.tooltip.rect, 0.2))) {
@@ -780,10 +853,15 @@ function detectGmsEquipmentTooltips(
 
   // Fallback 0-star silver-icon-box scan when no starred tooltip overlaps it
   if (results.length === 0) {
-    const nomW = Math.round(w * 0.169);
     const minBar = Math.round(w * 0.032);
     const maxBar = Math.round(w * 0.052);
-    for (let y = Math.round(h * 0.08); y < h - Math.round(h * 0.2); y += 3) {
+    const zeroStarCandidates: Array<{
+      readonly built: { readonly tooltip: DetectedTooltip; readonly stars: number };
+      readonly anchorX: number;
+      readonly anchorY: number;
+    }> = [];
+
+    for (let y = Math.round(h * 0.08); y < h - Math.round(h * 0.12); y += 1) {
       const rowOff = y * w;
       let runStart = -1;
       for (let x = 0; x < w - Math.round(nomW * 0.7); x += 2) {
@@ -798,8 +876,11 @@ function detectGmsEquipmentTooltips(
           const runLen = x - runStart;
           if (runLen >= minBar && runLen <= maxBar) {
             const estCx = runStart + Math.round(nomW * 0.44);
+            const dupNearby = zeroStarCandidates.some(
+              (c) => Math.abs(c.anchorX - estCx) <= 8 && Math.abs(c.anchorY - y) <= 8,
+            );
             if (
-              !results.some((reg) => pointInsideRect(estCx, y, reg.rect)) &&
+              !dupNearby &&
               !blockedRects.some((br) => pointInsideRect(estCx, y, br))
             ) {
               const built = buildTooltipFromCenterAnchor(
@@ -808,14 +889,30 @@ function detectGmsEquipmentTooltips(
                 y,
                 false,
                 blockedRects,
+                runStart,
               );
-              if (built && !results.some((reg) => rectsOverlap(reg.rect, built.tooltip.rect, 0.2))) {
-                results.push(built.tooltip);
+              if (built) {
+                zeroStarCandidates.push({
+                  built,
+                  anchorX: estCx,
+                  anchorY: y,
+                });
               }
             }
           }
           runStart = -1;
         }
+      }
+    }
+
+    zeroStarCandidates.sort(
+      (a, b) =>
+        Math.abs(a.built.tooltip.rect.width - nomW) -
+        Math.abs(b.built.tooltip.rect.width - nomW),
+    );
+    for (const c of zeroStarCandidates) {
+      if (!results.some((reg) => rectsOverlap(reg.rect, c.built.tooltip.rect, 0.2))) {
+        results.push(c.built.tooltip);
       }
     }
   }

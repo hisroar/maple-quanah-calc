@@ -10,6 +10,7 @@ import {
   TemporalVoter,
   analyzeFrame,
   classifyJewelSockets,
+  countHeaderStars,
   fillRect,
   generateGoldenStatWindowFrame,
   generateGoldenTooltipFrame,
@@ -302,5 +303,145 @@ describe('CV & OCR Pipeline Golden Frame Verification (1080p & 1440p)', () => {
     assert.equal(hat.name.value, "Libae's Supercharged Hat (Warrior)");
     assert.equal(hat.slot.value, 'hat');
     assert.equal(hat.isTemporary.value, false);
+  });
+
+  it('rejects non-skill boilerplate, gates weapon/secondary equipSkills, filters Combat Power title noise, and counts exact 21 stars amid noise', () => {
+    assert.equal(matchQuanahSkillName('Scroll Enhancement None'), null);
+    assert.equal(
+      matchQuanahSkillName("Star Force, Scroll, Bonus Stats Can't Enhance"),
+      null,
+    );
+    assert.equal(
+      matchQuanahSkillName('Check the enhancement details by using the'),
+      null,
+    );
+    assert.equal(
+      matchQuanahSkillName("Grants [Murgoth's Suspicious Company] Skill"),
+      null,
+    );
+
+    const weapon = parseTooltipFromLines({
+      titleLines: ["Libae's Supercharged Gram"],
+      slotHintLines: ['Weapon Two-handed', 'Gram'],
+      bodyLines: [
+        'Required Job Erel Light',
+        'Required Level Lv. 160',
+        'Attack Power +588 (295 +175 +118)',
+        'Scroll Enhancement None',
+        "Grants [Murgoth's Suspicious Company] Skill",
+      ],
+      potentialLinesRaw: [
+        'Potential : Legendary',
+        '= Boss Damage +35%',
+        '= STR +10%',
+        '= Attack Power +10%',
+      ],
+      purpleSkillLines: [],
+      stars: 21,
+      starsConfidence: 0.98,
+      potentialTier: 'legendary',
+      potentialTierConfidence: 0.98,
+      jewelSockets: [],
+      hasExpiryBanner: false,
+    });
+    assert.equal(weapon.slot.value, 'weapon');
+    assert.equal(weapon.stars.value, 21);
+    assert.deepEqual(weapon.equipSkills, []);
+
+    const secondary = parseTooltipFromLines({
+      titleLines: ['rr] MN amhat Pawar Incraaca', "Princess No's Keir"],
+      slotHintLines: ['Sub Weapon', 'Keir'],
+      bodyLines: [
+        'Required Job Erel Light',
+        'Required Level Lv. 140',
+        'STR +14',
+        'DEX +14',
+        'Attack Power +9',
+        "Star Force, Scroll, Bonus Stats Can't Enhance",
+        'Check the enhancement details by using the',
+        'Interact/Harvest key.',
+      ],
+      potentialLinesRaw: [
+        'Potential : Legendary',
+        '= Attack Power +12%',
+        '= Boss Damage +40%',
+        '= 5% chance to ignore 40% damage when attacked.',
+        '® Bonus Potential : None',
+      ],
+      purpleSkillLines: [],
+      stars: 15,
+      starsConfidence: 0.8,
+      potentialTier: 'legendary',
+      potentialTierConfidence: 0.98,
+      jewelSockets: [],
+      hasExpiryBanner: false,
+    });
+    assert.equal(secondary.name.value, "Princess No's Keir");
+    assert.equal(secondary.slot.value, 'secondary');
+    assert.equal(secondary.stars.value, 0);
+    assert.equal(secondary.itemLevel.value, 140);
+    assert.equal(secondary.potentialTier.value, 'legendary');
+    assert.deepEqual(
+      secondary.potentialLines.map((p) => `${p.value.statKind}:${p.value.value}`),
+      ['attPct:12', 'bossDmgPct:40'],
+    );
+    assert.deepEqual(secondary.equipSkills, []);
+
+    const noisySecondary = parseTooltipFromLines({
+      titleLines: ['Princess Nos Kelr'],
+      slotHintLines: [],
+      bodyLines: ["Star Force, Scroll, Bonus Stats Can't Enhance"],
+      potentialLinesRaw: [],
+      purpleSkillLines: [],
+      stars: 0,
+      starsConfidence: 0.9,
+      potentialTier: 'legendary',
+      potentialTierConfidence: 0.96,
+      jewelSockets: [
+        { index: 0, color: 'blue', confidence: 0.9 },
+        { index: 1, color: 'blue', confidence: 0.9 },
+        { index: 2, color: 'prismatic', confidence: 0.9 },
+      ],
+      hasExpiryBanner: false,
+    });
+    assert.equal(noisySecondary.slot.value, 'secondary');
+    assert.deepEqual(noisySecondary.jewelSockets, []);
+
+    // Synthetic 21-star header surrounded by orange text below + noisy gold/blue blobs above
+    const starFrame: RgbaFrame = {
+      width: 340,
+      height: 90,
+      data: new Uint8ClampedArray(340 * 90 * 4),
+    };
+    fillRect(starFrame, { x: 0, y: 0, width: 340, height: 90 }, [44, 52, 66]);
+    for (let i = 0; i < 15; i++) {
+      const gap = i >= 10 ? 8 : i >= 5 ? 4 : 0;
+      fillRect(
+        starFrame,
+        { x: 65 + i * 11 + gap, y: 26, width: 6, height: 6 },
+        [235, 202, 8],
+      );
+    }
+    for (let i = 0; i < 6; i++) {
+      const gap = i >= 5 ? 4 : 0;
+      fillRect(
+        starFrame,
+        { x: 65 + i * 11 + gap, y: 44, width: 6, height: 6 },
+        [235, 202, 8],
+      );
+    }
+    // Noisy orange subtitle pixels below + oversized gold & blue inventory icon blobs above
+    fillRect(starFrame, { x: 110, y: 66, width: 14, height: 5 }, [250, 136, 25]);
+    fillRect(starFrame, { x: 180, y: 3, width: 20, height: 15 }, [235, 200, 12]);
+    fillRect(starFrame, { x: 95, y: 5, width: 5, height: 5 }, [60, 185, 235]);
+    fillRect(starFrame, { x: 135, y: 5, width: 5, height: 5 }, [60, 185, 235]);
+
+    const res = countHeaderStars(
+      starFrame,
+      { x: 10, y: 2, width: 320, height: 78 },
+      1.0,
+    );
+    assert.equal(res.stars, 21);
+    assert.equal(res.rows, 2);
   });
 });

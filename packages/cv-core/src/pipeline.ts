@@ -194,7 +194,9 @@ function findGmsTitleBandRect(
   const searchTop =
     starMaxY !== undefined
       ? Math.min(h - 10, starMaxY + Math.max(3, Math.round(r.width * 0.022)))
-      : r.y + Math.max(4, Math.round(r.width * 0.03));
+      : r.y + Math.max(2, Math.round(r.width * 0.012));
+  const padClampTop =
+    starMaxY !== undefined ? Math.min(searchTop, starMaxY + 2) : r.y + 1;
   const searchBot = Math.min(
     h - 1,
     iconBox ? Math.max(searchTop + 12, iconBox.y - 2) : r.y + Math.round(r.width * 0.36),
@@ -240,7 +242,7 @@ function findGmsTitleBandRect(
 
   const padY = Math.max(3, Math.round(r.width * 0.02));
   if (bandTop >= 0 && bandBot >= bandTop) {
-    const y0 = Math.max(searchTop, bandTop - padY);
+    const y0 = Math.max(padClampTop, bandTop - padY);
     const y1 = Math.min(searchBot, bandBot + padY);
     return {
       x: innerX,
@@ -250,12 +252,19 @@ function findGmsTitleBandRect(
     };
   }
 
-  const fbTop = Math.max(searchTop, r.y + Math.round(r.width * 0.135));
+  const fbTop =
+    starMaxY !== undefined
+      ? Math.max(searchTop, r.y + Math.round(r.width * 0.135))
+      : r.y + Math.max(2, Math.round(r.width * 0.015));
+  const fbH =
+    starMaxY !== undefined
+      ? Math.round(r.width * 0.065)
+      : Math.round(r.width * 0.085);
   return {
     x: innerX,
     y: fbTop,
     width: innerW,
-    height: Math.max(12, Math.min(searchBot - fbTop + 1, Math.round(r.width * 0.065))),
+    height: Math.max(12, Math.min(searchBot - fbTop + 1, fbH)),
   };
 }
 
@@ -276,15 +285,19 @@ async function analyzeTooltipRegion(
       x: r.x,
       y: r.y,
       width: r.width,
-      height: Math.max(16, Math.round(r.width * 0.15)),
+      height: Math.max(16, Math.round(r.width * 0.145)),
     };
     const starRes = countHeaderStars(frame, starRect, k);
+    const hasHeaderStars =
+      starRes.stars > 0 &&
+      starRes.minStarY !== undefined &&
+      starRes.minStarY <= r.y + Math.round(r.width * 0.11);
 
     const iconBox = region.auxRects?.iconBoxRect;
     const titleRect = findGmsTitleBandRect(
       frame,
       r,
-      starRes.stars > 0 ? starRes.maxStarY : undefined,
+      hasHeaderStars ? starRes.maxStarY : undefined,
       iconBox,
       innerX,
       innerW,
@@ -293,9 +306,9 @@ async function analyzeTooltipRegion(
     const slotPillRect: Rect | null = iconBox
       ? {
           x: r.x + Math.round(r.width * 0.4),
-          y: iconBox.y + Math.round(iconBox.height * 0.54),
+          y: iconBox.y + Math.round(iconBox.height * 0.56),
           width: Math.max(24, r.x + r.width - padX - (r.x + Math.round(r.width * 0.4))),
-          height: Math.max(16, Math.round(iconBox.height * 0.92)),
+          height: Math.max(14, Math.round(iconBox.height * 0.5)),
         }
       : null;
 
@@ -322,7 +335,13 @@ async function analyzeTooltipRegion(
       height: Math.floor(r.height * 0.11),
     };
 
-    const potTierRes = classifyPotentialTier(frame, potRect);
+    const potBadgeRect: Rect = {
+      x: innerX,
+      y: potStart,
+      width: Math.max(24, Math.round(innerW * 0.65)),
+      height: Math.min(potRect.height, Math.max(14, Math.round(r.width * 0.1))),
+    };
+    const potTierRes = classifyPotentialTier(frame, potBadgeRect);
     const expiryRes = detectExpiryBanner(frame, footerRect);
     const jewelSockets = iconBox
       ? detectIconBoxJewelSockets(frame, iconBox)

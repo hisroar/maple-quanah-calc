@@ -1,6 +1,7 @@
 import {
   CLASS_REGISTRY,
   QUANAH_EQUIP_SKILLS,
+  QUANAH_LIBAE_SKILL_SLOTS,
   type EquipSlot,
   type PotentialTier,
   type QuanahEquipSkillId,
@@ -154,6 +155,14 @@ export function matchQuanahSkillName(
     .trim();
   if (norm.length < 4) return null;
 
+  if (
+    /\b(?:scroll\s*enhancement|bonus\s*stats?|can'?t\s*enhance|enhancement\s*details|check\s+the\s+enhancement|star\s*force|set\s*effect|required\s*(?:job|level)|potential|soul\s*:|grants\s+\[|attack\s*speed|untradable|tradable|duration\s*:|interact\/harvest)\b/i.test(
+      norm,
+    )
+  ) {
+    return null;
+  }
+
   let bestId: QuanahEquipSkillId | null = null;
   let bestScore = 0;
 
@@ -174,8 +183,8 @@ export function matchQuanahSkillName(
 
   // Slightly looser match only when string carries explicit skill prefix/keywords
   const looksLikeSkillLine =
-    /hologram|enhancement|dimensional|white\s*hole|^\s*\[/i.test(norm);
-  const threshold = looksLikeSkillLine ? 0.48 : 0.58;
+    /h[o0]l[o0]gram|dim[ce]nsi[o0]nal|whit[ce]\s*h[o0]le|^\s*\[/i.test(norm);
+  const threshold = looksLikeSkillLine ? 0.58 : 0.78;
   if (bestId && bestScore >= threshold) {
     return { skillId: bestId, confidence: bestScore };
   }
@@ -514,7 +523,7 @@ function matchSlotText(hay: string): EquipSlot | 'unknown' {
   ) {
     return 'heart';
   }
-  if (/\b(keir|soul\s*ring|force\s*shield|medallion|charm|katara|scabbard|sub[-\s]?weapon|secondary(?:\s*weapon)?)\b/.test(hay)) {
+  if (/\b(princess\s*no(?:'?s)?|k[es][il1]r|soul\s*ring|force\s*shield|medallion|charm|katara|scabbard|sub[-\s]?weapon|secondary(?:\s*weapon)?)\b/.test(hay)) {
     return 'secondary';
   }
   if (/\b(mitra|emblem)\b/.test(hay)) return 'emblem';
@@ -573,7 +582,8 @@ function isGarbageTitleLine(clean: string): boolean {
   if (
     /^(?:Heroic|Interactive|Duration|Combat Power|Currently Equipped|Untradable|Can't Extend)/i.test(
       clean,
-    )
+    ) ||
+    /combat\s*power|amhat\s*pawar|power\s*increas/i.test(clean)
   ) {
     return true;
   }
@@ -700,18 +710,31 @@ export function parseTooltipFromLines(params: {
 
   const potentialLines = parsePotentialLines(params.potentialLinesRaw, itemLevel);
 
-  // Match Quanah equip skills in both dedicated purple band and body text
+  const starCantEnhance = params.bodyLines.some((l) =>
+    /Star\s*Force.*Can'?t\s*Enhance/i.test(l),
+  );
+  const resolvedStars = starCantEnhance ? 0 : params.stars;
+  const resolvedStarsConf = starCantEnhance ? 0.99 : params.starsConfidence;
+
+  // Match Quanah equip skills only on slots eligible to roll Libae equipment skills
+  const canHaveEquipSkills =
+    slot === 'unknown' ||
+    (QUANAH_LIBAE_SKILL_SLOTS as readonly string[]).includes(slot) ||
+    slot === 'overall' ||
+    slot === 'shoulder';
   const equipSkills: ConfidenceField<QuanahEquipSkillId>[] = [];
-  const seenSkills = new Set<QuanahEquipSkillId>();
-  const skillCandidates = [
-    ...stitchWrappedSkillLines(params.purpleSkillLines),
-    ...stitchWrappedSkillLines(params.bodyLines),
-  ];
-  for (const rawSk of skillCandidates) {
-    const m = matchQuanahSkillName(rawSk);
-    if (m && !seenSkills.has(m.skillId)) {
-      seenSkills.add(m.skillId);
-      equipSkills.push(makeConfidenceField(m.skillId, m.confidence));
+  if (canHaveEquipSkills) {
+    const seenSkills = new Set<QuanahEquipSkillId>();
+    const skillCandidates = [
+      ...stitchWrappedSkillLines(params.purpleSkillLines),
+      ...stitchWrappedSkillLines(params.bodyLines),
+    ];
+    for (const rawSk of skillCandidates) {
+      const m = matchQuanahSkillName(rawSk);
+      if (m && !seenSkills.has(m.skillId)) {
+        seenSkills.add(m.skillId);
+        equipSkills.push(makeConfidenceField(m.skillId, m.confidence));
+      }
     }
   }
 
@@ -743,7 +766,7 @@ export function parseTooltipFromLines(params: {
         : undefined;
 
   const scores = [
-    params.starsConfidence,
+    resolvedStarsConf,
     lvConf,
     resolvedPotTierConf,
     checksumFailures > 0 ? 0.55 : checksumRepairs > 0 ? 0.9 : 0.98,
@@ -755,7 +778,7 @@ export function parseTooltipFromLines(params: {
   return {
     name: makeConfidenceField(title, title === 'Unknown Equipment' ? 0.45 : 0.96),
     slot: makeConfidenceField(slot, slot === 'unknown' ? 0.6 : 0.96),
-    stars: makeConfidenceField(params.stars, params.starsConfidence),
+    stars: makeConfidenceField(resolvedStars, resolvedStarsConf),
     itemLevel: makeConfidenceField(itemLevel, lvConf),
     baseStat: baseStat as StatMap,
     sfStat: sfStat as StatMap,
