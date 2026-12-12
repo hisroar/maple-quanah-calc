@@ -13,6 +13,7 @@ export const DEFAULT_QUANAH_FARM_RATES: FarmRates = {
   spareHoursByCategory: {
     libae: 0.25,
     mapae: 4,
+    dawn: 10,
     arcane: 8,
     eternal: 12,
     pitched: 20,
@@ -29,6 +30,7 @@ export const DEFAULT_HEROIC_FARM_RATES: FarmRates = {
   spareHoursByCategory: {
     cra: 0.5,
     gollux: 3,
+    dawn: 12,
     arcane: 6,
     eternal: 16,
     pitched: 40,

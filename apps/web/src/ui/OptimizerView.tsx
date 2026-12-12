@@ -1,12 +1,20 @@
 import { useMemo, useState } from 'react';
-import { getClassProfile } from '@maple-opt/rate-data';
+import {
+  STARFORCE_PRESET_LABELS,
+  classifyEquipmentCapabilities,
+  getClassProfile,
+  type EnhancementMode,
+  type StarForcePresetId,
+} from '@maple-opt/rate-data';
 import { getHeroicPassiveFdPct } from '@maple-opt/heroic-rules';
 import {
   buildBudgetRoadmap,
+  evaluateDropMesoProgression,
   type CharacterState,
   type FarmRates,
   type OptimizationReport,
   type OptimizerConfig,
+  type SpareCategory,
   type UpgradeCandidate,
   type UpgradeCurrency,
   type UpgradeSortMetric,
@@ -27,6 +35,15 @@ export interface OptimizerViewProps {
   readonly onUpdateFarmRates: (rates: FarmRates) => void;
 }
 
+const SF_PRESETS: readonly StarForcePresetId[] = [
+  'auto',
+  'full_safeguard_m4',
+  'safe_step_m3_m4',
+  'safeguard_15_17',
+  'no_safeguard',
+  'custom',
+];
+
 export function OptimizerView({
   charState,
   config,
@@ -46,6 +63,13 @@ export function OptimizerView({
     buildBudgetRoadmap(charState, config, { budgetType: 'hours', budgetAmount: 10 }),
   );
   const [filterSystem, setFilterSystem] = useState<string>('all');
+  const [editingSfItemId, setEditingSfItemId] = useState<string | null>(null);
+  const [showCompleteDropDetails, setShowCompleteDropDetails] = useState(false);
+
+  const dropReport = useMemo(
+    () => evaluateDropMesoProgression(charState, config),
+    [charState, config],
+  );
 
   const activeRoadmap = useMemo(() => {
     if (
@@ -437,25 +461,38 @@ export function OptimizerView({
         </div>
       </section>
 
-      {/* Hologram Expiry & Mapae Enforcement Notices */}
-      {isQuanah && blockedNotices.length > 0 && (
+      {/* Policy Guardrails (Holograms, Mapae, Special Skill Rings) */}
+      {blockedNotices.length > 0 && (
         <div className="notice-banner" role="status">
           <div>
-            <strong>Quanah Policy Guardrails:</strong>{' '}
+            <strong>Item Policy Guardrails:</strong>{' '}
             {blockedNotices
               .map(
                 (n) =>
                   `${n.itemName} (${
                     n.category === 'hologram_temporary'
                       ? `QC blocked · expires ${n.expiresAtIso?.slice(0, 10) ?? 'soon'}`
-                      : 'Mapae Fragments only'
+                      : n.category === 'mapae_badge'
+                        ? 'Mapae Fragments only'
+                        : 'Oz skill ring · excluded'
                   })`,
               )
               .join(' · ')}
           </div>
-          <span className="badge badge-terracotta">
-            {blockedNotices.filter((n) => n.category === 'hologram_temporary').length} Expiring Hologram(s) Excluded from QC
-          </span>
+          <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+            {blockedNotices.some((n) => n.category === 'hologram_temporary') && (
+              <span className="badge badge-terracotta">
+                {blockedNotices.filter((n) => n.category === 'hologram_temporary').length}{' '}
+                Expiring Hologram(s) Excluded
+              </span>
+            )}
+            {blockedNotices.some((n) => n.category === 'special_skill_ring') && (
+              <span className="badge badge-gold">
+                {blockedNotices.filter((n) => n.category === 'special_skill_ring').length}{' '}
+                Skill Ring(s) Excluded
+              </span>
+            )}
+          </div>
         </div>
       )}
 
@@ -463,12 +500,149 @@ export function OptimizerView({
       <section className="surface-panel" aria-label="Ranked Upgrade Queue">
         <div className="panel-header">
           <div>
-            <h2 className="panel-title">Ranked Progression Upgrades</h2>
+            <h2 className="panel-title">Ranked Bossing Progression Upgrades</h2>
             <p className="panel-subtitle">
-              Evaluated with exact Markov chains, Subset Flame DP &amp; KMS post-DEF potential combinatorics
+              Evaluated with exact Markov chains, Subset Flame DP &amp; KMS post-DEF potential combinatorics (Drop/Farm gear excluded)
             </p>
           </div>
         </div>
+
+        {editingSfItemId &&
+          (() => {
+            const editItem = charState.equipped.find((eq) => eq.id === editingSfItemId);
+            if (!editItem) return null;
+            const editCaps = classifyEquipmentCapabilities(editItem.name, editItem.slot, {
+              isMapaeBadge: editItem.isMapaeBadge,
+              isHologram: editItem.isHologram,
+              serverMode: charState.serverMode,
+            });
+            const curPreset = editItem.sfPreset ?? editCaps.defaultSfPreset;
+            const patchEditItem = (patch: Partial<typeof editItem>) => {
+              onUpdateChar({
+                ...charState,
+                equipped: charState.equipped.map((eq) =>
+                  eq.id === editItem.id ? { ...eq, ...patch } : eq,
+                ),
+              });
+            };
+            return (
+              <div className="surface-elevated" style={{ marginBottom: '12px' }}>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    marginBottom: '8px',
+                    gap: '8px',
+                  }}
+                >
+                  <strong style={{ fontSize: '12.5px' }}>
+                    SF Safeguard &amp; Spares: {editItem.name} ({editItem.stars}★)
+                  </strong>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setEditingSfItemId(null)}
+                  >
+                    Done
+                  </button>
+                </div>
+                <div className="field-row">
+                  <div className="field" style={{ flex: '1 1 240px' }}>
+                    <label htmlFor="quick-sf-preset">Safeguard Preset</label>
+                    <select
+                      id="quick-sf-preset"
+                      className="select"
+                      value={curPreset}
+                      onChange={(e) =>
+                        patchEditItem({ sfPreset: e.target.value as StarForcePresetId })
+                      }
+                    >
+                      {SF_PRESETS.map((pid) => (
+                        <option key={pid} value={pid}>
+                          {STARFORCE_PRESET_LABELS[pid]}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="quick-sf-spares">Owned Spares</label>
+                    <input
+                      id="quick-sf-spares"
+                      type="number"
+                      min={0}
+                      className="input input-num"
+                      style={{ width: '80px' }}
+                      value={editItem.ownedSpares}
+                      onChange={(e) =>
+                        patchEditItem({
+                          ownedSpares: Math.max(0, Number(e.target.value) || 0),
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="quick-sf-spare-cat">Spare Source</label>
+                    <select
+                      id="quick-sf-spare-cat"
+                      className="select"
+                      value={
+                        editItem.spareCategory ?? editCaps.recommendedSpareCategory
+                      }
+                      onChange={(e) =>
+                        patchEditItem({ spareCategory: e.target.value as SpareCategory })
+                      }
+                    >
+                      {(
+                        [
+                          'default',
+                          'libae',
+                          'dawn',
+                          'gollux',
+                          'arcane',
+                          'eternal',
+                          'cra',
+                          'pitched',
+                          'mapae',
+                        ] as const
+                      ).map((sc) => (
+                        <option key={sc} value={sc}>
+                          {sc}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+                {curPreset === 'custom' && (
+                  <div className="field-row" style={{ marginTop: '8px' }}>
+                    {[15, 16, 17, 18, 19, 20, 21].map((star) => (
+                      <div key={star} className="field">
+                        <label htmlFor={`quick-custom-mode-${star}`}>{star}★</label>
+                        <select
+                          id={`quick-custom-mode-${star}`}
+                          className="select"
+                          value={editItem.sfCustomModes?.[star] ?? 1}
+                          onChange={(e) =>
+                            patchEditItem({
+                              sfCustomModes: {
+                                ...editItem.sfCustomModes,
+                                [star]: Number(e.target.value) as EnhancementMode,
+                              },
+                            })
+                          }
+                        >
+                          <option value={1}>M1</option>
+                          <option value={2}>M2</option>
+                          <option value={3}>M3</option>
+                          <option value={4}>M4</option>
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
 
         <div className="table-wrap">
           <table className="data-table">
@@ -522,17 +696,44 @@ export function OptimizerView({
                     {c.expectedBooms > 0 ? c.expectedBooms.toFixed(2) : '0'}
                   </td>
                   <td className="num">{formatHours(c.farmingHours)}</td>
-                  <td className="mono">
-                    {c.sparesOwned}/{c.sparesNeeded}
+                  <td className="mono" style={{ fontSize: '11px' }}>
+                    {c.sparesOwned} owned
+                    {c.system === 'starforce' &&
+                      (c.expectedBooms === 0
+                        ? ' · 0 boom'
+                        : c.sparesNeeded > 0
+                          ? ` · need ${c.sparesNeeded}`
+                          : '')}
                   </td>
                   <td>
-                    <span
-                      className="badge"
-                      style={{ maxWidth: '130px', overflow: 'hidden', textOverflow: 'ellipsis' }}
-                      title={c.recommendedModeSummary}
-                    >
-                      {c.recommendedModeSummary}
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
+                      <span
+                        className={`badge ${
+                          c.sfPresetUsed && c.sfPresetUsed !== 'auto'
+                            ? 'badge-gold'
+                            : ''
+                        }`}
+                        style={{ maxWidth: '130px', overflow: 'hidden', textOverflow: 'ellipsis' }}
+                        title={c.recommendedModeSummary}
+                      >
+                        {c.recommendedModeSummary}
+                      </span>
+                      {c.system === 'starforce' && (
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          style={{ padding: '1px 5px', fontSize: '10.5px' }}
+                          title="Edit SF Safeguard preset & owned spares"
+                          onClick={() =>
+                            setEditingSfItemId((cur) =>
+                              cur === c.itemId ? null : c.itemId,
+                            )
+                          }
+                        >
+                          SF
+                        </button>
+                      )}
+                    </div>
                   </td>
                   <td>
                     {isQuanah ? (
@@ -562,6 +763,181 @@ export function OptimizerView({
           </table>
         </div>
       </section>
+
+      {/* Drop / Meso Gear Progression Tracker (drops automatically once maxed) */}
+      {dropReport.isComplete && !showCompleteDropDetails ? (
+        <div className="notice-banner" role="status" aria-label="Drop and Meso Cap Reached">
+          <div>
+            <strong>Drop / Meso Progression Complete:</strong>{' '}
+            Equipment caps reached ({dropReport.currentDropPct}% / 200% Drop
+            {!isQuanah && ` · ${dropReport.currentMesoPct}% / 100% Meso`}
+            {dropReport.hasGreedPendant ? ' · Greed Pendant +20% Equip Drop' : ''}).
+            Tracker collapsed automatically.
+          </div>
+          <button
+            type="button"
+            className="btn btn-sm"
+            onClick={() => setShowCompleteDropDetails(true)}
+          >
+            Show Details
+          </button>
+        </div>
+      ) : (
+        <section className="surface-panel" aria-label="Drop and Meso Progression Tracker">
+          <div className="panel-header">
+            <div>
+              <h2 className="panel-title">
+                Drop / Meso Gear Progression ({dropReport.equippedDropCount}/
+                {dropReport.maxAccessorySlots} Slots)
+              </h2>
+              <p className="panel-subtitle">
+                {isQuanah
+                  ? 'Quanah prioritizes Equipment Item Drop Rate (200% equip cap) while excluding Drop gear from Bossing FD'
+                  : 'Heroic weighs Mesos Obtained (100% cap) & Item Drop Rate (200% cap) with Bright vs Glowing Cube optimization'}
+              </p>
+            </div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+              <span
+                className={`badge ${
+                  dropReport.currentDropPct >= 200 ? 'badge-emerald' : 'badge-gold'
+                }`}
+              >
+                Drop: {dropReport.currentDropPct}% / {dropReport.maxDropPct}%
+              </span>
+              {!isQuanah && (
+                <span
+                  className={`badge ${
+                    dropReport.currentMesoPct >= 100 ? 'badge-emerald' : 'badge-gold'
+                  }`}
+                >
+                  Meso: {dropReport.currentMesoPct}% / {dropReport.maxMesoPct}%
+                </span>
+              )}
+              {dropReport.hasGreedPendant && (
+                <span className="badge badge-emerald">Greed Pendant (+20% Equip Drop)</span>
+              )}
+              {dropReport.isComplete && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setShowCompleteDropDetails(false)}
+                >
+                  Collapse
+                </button>
+              )}
+            </div>
+          </div>
+
+          {dropReport.misplacedDropItems.length > 0 && (
+            <div className="notice-banner" style={{ marginBottom: '12px' }}>
+              <div>
+                <strong>Drop / Meso Items Currently Tagged as Bossing:</strong>{' '}
+                {dropReport.misplacedDropItems.map((m) => m.name).join(', ')}
+              </div>
+              <button
+                id="btn-move-misplaced-drop-gear"
+                type="button"
+                className="btn btn-sm btn-primary"
+                onClick={() => {
+                  const ids = new Set(dropReport.misplacedDropItems.map((m) => m.id));
+                  onUpdateChar({
+                    ...charState,
+                    equipped: charState.equipped.map((eq) =>
+                      ids.has(eq.id) ? { ...eq, gearRole: 'drop' } : eq,
+                    ),
+                  });
+                }}
+              >
+                Move to Drop/Farm Gear ({dropReport.misplacedDropItems.length})
+              </button>
+            </div>
+          )}
+
+          {dropReport.equippedDropCount === 0 ? (
+            <p style={{ fontSize: '12.5px', color: 'var(--ink-muted)' }}>
+              No accessories tagged as <strong>Drop / Farm</strong> yet. Tag Drop/Meso rings, pendants, face, eye, or earrings in{' '}
+              <strong>Gear &amp; Stats</strong> or <strong>Stream Capture</strong> (keep separate Bossing accessories for your Bossing tracker).
+            </p>
+          ) : dropReport.candidates.length > 0 ? (
+            <div className="table-wrap">
+              <table className="data-table">
+                <thead>
+                  <tr>
+                    <th>Accessory</th>
+                    <th>Goal</th>
+                    <th className="num">+Rates</th>
+                    <th>Cube</th>
+                    <th className="num">E[Cost]</th>
+                    <th className="num">P50 / P90</th>
+                    <th className="num">E[Rolls]</th>
+                    <th className="num">Time</th>
+                    <th />
+                  </tr>
+                </thead>
+                <tbody>
+                  {dropReport.candidates.map((dc) => (
+                    <tr key={dc.id}>
+                      <td>
+                        <div style={{ fontWeight: 600 }}>{dc.itemName}</div>
+                        <div style={{ fontSize: '11px', color: 'var(--ink-secondary)' }}>
+                          {dc.slot === 'new_slot' ? 'unfilled slot' : dc.slot}
+                        </div>
+                      </td>
+                      <td style={{ maxWidth: '240px' }}>
+                        <div>{dc.title}</div>
+                        <div style={{ fontSize: '11px', color: 'var(--ink-secondary)' }}>
+                          {dc.detail}
+                        </div>
+                        {dc.warningNote && (
+                          <span
+                            className={`badge ${
+                              dc.isDoubleLine ? 'badge-terracotta' : 'badge-gold'
+                            }`}
+                            style={{ marginTop: '4px' }}
+                          >
+                            {dc.warningNote}
+                          </span>
+                        )}
+                      </td>
+                      <td className="num" style={{ color: 'var(--accent-emerald)', fontWeight: 600 }}>
+                        {dc.addedDropPct > 0 ? `+${dc.addedDropPct}% Drop` : ''}
+                        {dc.addedMesoPct > 0
+                          ? `${dc.addedDropPct > 0 ? ' · ' : ''}+${dc.addedMesoPct}% Meso`
+                          : ''}
+                      </td>
+                      <td>
+                        <span className="badge">{dc.cubeName}</span>
+                      </td>
+                      <td className="num">{formatCurrency(dc.expectedCost, dc.currency)}</td>
+                      <td className="num" style={{ color: 'var(--ink-secondary)' }}>
+                        {formatCurrency(dc.p50Cost, dc.currency)} /{' '}
+                        {formatCurrency(dc.p90Cost, dc.currency)}
+                      </td>
+                      <td className="num">{dc.expectedRolls.toFixed(1)}</td>
+                      <td className="num">{formatHours(dc.farmingHours)}</td>
+                      <td>
+                        {dc.apply && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            onClick={() => onUpdateChar(dc.apply!(charState))}
+                          >
+                            Apply
+                          </button>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p style={{ fontSize: '12px', color: 'var(--ink-muted)' }}>
+              All tagged drop accessories are Lv.&lt;71, non-pottable, or already 2L+. Add remaining empty slots ({dropReport.missingSlotLabels.join(', ')}) to push toward caps.
+            </p>
+          )}
+        </section>
+      )}
 
       {/* Dynamic Budget Roadmap */}
       <section className="surface-panel" aria-label="Dynamic Multi-Step Budget Roadmap">

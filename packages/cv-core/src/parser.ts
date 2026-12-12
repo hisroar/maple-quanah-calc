@@ -1141,6 +1141,12 @@ export function parseTooltipFromLines(params: {
   const starCantEnhance = params.bodyLines.some((l) =>
     /Star\s*Force.*Can'?t\s*Enhance/i.test(l),
   );
+  const flameCantEnhance = params.bodyLines.some((l) =>
+    /(?:Bonus\s*Stats|Flame).*Can'?t\s*Enhance/i.test(l),
+  );
+  const potCantEnhance = params.bodyLines.some((l) =>
+    /Potential.*Can'?t\s*Enhance/i.test(l),
+  );
   const resolvedStars = starCantEnhance ? 0 : params.stars;
   const resolvedStarsConf = starCantEnhance ? 0.99 : params.starsConfidence;
 
@@ -1242,6 +1248,9 @@ export function parseTooltipFromLines(params: {
     baseAttack,
     sfAttack,
     flameAttack,
+    canStarForce: starCantEnhance ? false : undefined,
+    canFlame: flameCantEnhance ? false : undefined,
+    canPotential: potCantEnhance ? false : undefined,
     potentialTier: makeConfidenceField(resolvedPotTier, resolvedPotTierConf),
     potentialLines,
     equipSkills,

@@ -1,6 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { getHeroicPassiveFdPct } from '@maple-opt/heroic-rules';
+import { classifyEquipmentCapabilities } from '@maple-opt/rate-data';
 import {
   ANGELIC_BUSTER_HEROIC_PRESET,
   DEFAULT_HEROIC_FARM_RATES,
@@ -8,7 +9,10 @@ import {
   EREL_QUANAH_PRESET,
   buildBudgetRoadmap,
   enumerateUpgradeCandidates,
+  evaluateDropMesoProgression,
   pruneExpiredEquipment,
+  reconcileCharacterState,
+  type EquipmentItem,
   type OptimizerConfig,
 } from '@maple-opt/optimizer';
 
@@ -204,5 +208,319 @@ describe('Optimizer Integration Tests (Quanah Erel Light & Heroic Angelic Buster
     const emptyRep = enumerateUpgradeCandidates(emptyChar, quanahCfg);
     assert.deepEqual(emptyRep.candidates, []);
     assert.ok(emptyRep.reconciled.evaluation.relativeDps > 0);
+  });
+
+  it('blocks SF on event rings/badges/emblems/standard secondaries, allows Astra/Katara/Shield SF, and excludes Oz skill rings', () => {
+    const makeStub = (
+      id: string,
+      name: string,
+      slot: EquipmentItem['slot'],
+      level = 160,
+      potLines: EquipmentItem['potentialLines'] = [],
+    ): EquipmentItem => ({
+      id,
+      name,
+      slot,
+      itemLevel: level,
+      stars: 0,
+      baseStat: { STR: 30, DEX: 30 },
+      sfStat: {},
+      flameStat: {},
+      baseAttack: 10,
+      sfAttack: 0,
+      flameAttack: 0,
+      isFlameAdvantaged: false,
+      potentialTier: potLines.length > 0 || slot !== 'badge' ? 'unique' : 'none',
+      potentialLines: potLines,
+      ownedSpares: 1,
+    });
+
+    assert.equal(classifyEquipmentCapabilities('Eternal Flame Ring', 'ring').canStarForce, false);
+    assert.equal(classifyEquipmentCapabilities('Heroic Awake Ring (Lv. 4)', 'ring').canStarForce, false);
+    assert.equal(classifyEquipmentCapabilities('Heroic Tenebris Expedition Ring', 'ring').canStarForce, false);
+    assert.equal(classifyEquipmentCapabilities("Princess No's Keir", 'secondary').canStarForce, false);
+    assert.equal(classifyEquipmentCapabilities('Gold Knight Emblem', 'emblem').canStarForce, false);
+    assert.equal(classifyEquipmentCapabilities('Crystal Ventus Badge', 'badge').canStarForce, false);
+    assert.equal(classifyEquipmentCapabilities('Deimos Warrior Shield', 'secondary').canStarForce, true);
+    assert.equal(classifyEquipmentCapabilities('Arcane Umbra Katara', 'secondary').canStarForce, true);
+    assert.equal(classifyEquipmentCapabilities('Astra Radiant Keir', 'secondary').canStarForce, true);
+    assert.equal(classifyEquipmentCapabilities('Heroic Force Shield', 'secondary').canStarForce, false);
+
+    const testChar = {
+      ...EREL_QUANAH_PRESET,
+      equipped: [
+        makeStub('ev1', 'Eternal Flame Ring', 'ring', 120),
+        makeStub('ev2', 'Heroic Awake Ring (Lv. 4)', 'ring', 120),
+        makeStub('ev3', 'Heroic Tenebris Expedition Ring', 'ring', 120),
+        makeStub('oz1', 'Ring of Restraint (Lv. 4)', 'ring', 110),
+        makeStub('oz2', 'Continuous Ring (Lv. 4)', 'ring', 110),
+        makeStub('sec-base', "Princess No's Keir", 'secondary', 140),
+        makeStub('sec-astra', 'Astra Light Keir', 'secondary', 200),
+        makeStub('sec-shield', 'Deimos Warrior Shield', 'secondary', 130),
+        makeStub('emb', 'Gold Knight Emblem', 'emblem', 100),
+        makeStub('bdg', 'Crystal Ventus Badge', 'badge', 130),
+      ],
+    };
+
+    const rep = enumerateUpgradeCandidates(testChar, quanahCfg);
+    const hasSfFor = (itemId: string) =>
+      rep.candidates.some((c) => c.itemId === itemId && c.system === 'starforce');
+
+    // Non-SF items never appear as Star Force upgrades
+    assert.equal(hasSfFor('ev1'), false);
+    assert.equal(hasSfFor('ev2'), false);
+    assert.equal(hasSfFor('ev3'), false);
+    assert.equal(hasSfFor('sec-base'), false);
+    assert.equal(hasSfFor('emb'), false);
+    assert.equal(hasSfFor('bdg'), false);
+
+    // Astra secondary & Deimos shield CAN be Star Forced
+    assert.equal(hasSfFor('sec-astra'), true);
+    assert.equal(hasSfFor('sec-shield'), true);
+
+    // Oz special skill rings generate zero enhancement candidates and show guardrail notice
+    assert.equal(
+      rep.candidates.some((c) => c.itemId === 'oz1' || c.itemId === 'oz2'),
+      false,
+    );
+    assert.equal(
+      rep.blockedNotices.filter((n) => n.category === 'special_skill_ring').length,
+      2,
+    );
+  });
+
+  it('isolates Drop/Farm gear from Bossing FD, tracks Quanah Drop% & Heroic Meso+Drop caps, and collapses when maxed', () => {
+    const baseDmgChar = {
+      ...EREL_QUANAH_PRESET,
+      equipped: [
+        EREL_QUANAH_PRESET.equipped.find((i) => i.id === 'erel-wpn')!,
+        EREL_QUANAH_PRESET.equipped.find((i) => i.id === 'erel-ring2')!, // Damage Superior Gollux Ring
+      ],
+    };
+    const baseBossEval = reconcileCharacterState(baseDmgChar, quanahCfg.combatContext);
+
+    const dropRing: EquipmentItem = {
+      id: 'drop-ring-1',
+      name: 'Heroic Awake Ring (Lv. 4)',
+      slot: 'ring',
+      gearRole: 'drop',
+      itemLevel: 120,
+      stars: 0,
+      baseStat: { STR: 40, DEX: 40 },
+      sfStat: {},
+      flameStat: {},
+      baseAttack: 25,
+      sfAttack: 0,
+      flameAttack: 0,
+      isFlameAdvantaged: false,
+      potentialTier: 'legendary',
+      potentialLines: [{ statKind: 'strPct', value: 12, label: 'STR +12%' }],
+      ownedSpares: 0,
+    };
+    const greedPend: EquipmentItem = {
+      id: 'drop-greed',
+      name: 'Greed Pendant',
+      slot: 'pendant',
+      gearRole: 'drop',
+      itemLevel: 75,
+      stars: 5,
+      baseStat: { STR: 3, DEX: 3 },
+      sfStat: {},
+      flameStat: {},
+      baseAttack: 0,
+      sfAttack: 0,
+      flameAttack: 0,
+      isFlameAdvantaged: false,
+      potentialTier: 'legendary',
+      potentialLines: [{ statKind: 'dropPct', value: 20, label: 'Item Drop Rate +20%' }],
+      ownedSpares: 0,
+    };
+
+    const mixedChar = {
+      ...baseDmgChar,
+      equipped: [...baseDmgChar.equipped, dropRing, greedPend],
+    };
+    const mixedEval = reconcileCharacterState(mixedChar, quanahCfg.combatContext);
+    assert.equal(
+      mixedEval.evaluation.relativeDps,
+      baseBossEval.evaluation.relativeDps,
+      'Drop-tagged accessories must NOT inflate Bossing FD or stats',
+    );
+
+    const mixedRep = enumerateUpgradeCandidates(mixedChar, quanahCfg);
+    assert.equal(
+      mixedRep.candidates.some((c) => c.itemId === 'drop-ring-1' || c.itemId === 'drop-greed'),
+      false,
+      'Drop-tagged accessories must NOT appear in Bossing upgrade queue',
+    );
+
+    const qDrop = evaluateDropMesoProgression(mixedChar, quanahCfg);
+    assert.equal(qDrop.currentDropPct, 20);
+    assert.equal(qDrop.hasGreedPendant, true);
+    assert.equal(qDrop.isComplete, false);
+    const q1L = qDrop.candidates.find((c) => c.id === 'drop:drop-ring-1:1l_drop');
+    const q2L = qDrop.candidates.find((c) => c.id === 'drop:drop-ring-1:2l_drop');
+    assert.ok(q1L && q2L);
+    assert.ok(q1L!.expectedRolls < 15 && q2L!.expectedRolls > 500);
+    assert.ok(q1L!.costPer20Pct < q2L!.costPer20Pct / 10);
+
+    // Quanah 200% Drop cap collapses the tracker
+    const maxedQuanahDropItems: EquipmentItem[] = Array.from({ length: 5 }, (_, idx) => ({
+      ...dropRing,
+      id: `qmax-${idx}`,
+      slot: idx < 4 ? ('ring' as const) : ('pendant' as const),
+      potentialLines: [
+        { statKind: 'dropPct' as const, value: 20 },
+        { statKind: 'dropPct' as const, value: 20 },
+      ],
+    }));
+    const qMaxRep = evaluateDropMesoProgression(
+      { ...baseDmgChar, equipped: maxedQuanahDropItems },
+      quanahCfg,
+    );
+    assert.equal(qMaxRep.currentDropPct, 200);
+    assert.equal(qMaxRep.isComplete, true);
+    assert.deepEqual(qMaxRep.candidates, []);
+
+    // Heroic weighs Meso (100% cap) & Drop (200% cap) separately and stays active at 200% Drop if Meso < 100%
+    const heroicCfg: OptimizerConfig = {
+      serverMode: 'heroic',
+      optimizationMode: 'in_quanah',
+      combatContext: { isBoss: true, enemyPdrPct: 380 },
+      heroicCubePreference: 'auto',
+      farmRates: DEFAULT_HEROIC_FARM_RATES,
+    };
+    const heroicDropHalf = evaluateDropMesoProgression(
+      { ...ANGELIC_BUSTER_HEROIC_PRESET, equipped: [dropRing, greedPend] },
+      heroicCfg,
+    );
+    assert.equal(heroicDropHalf.isComplete, false);
+    const hybridCand = heroicDropHalf.candidates.find(
+      (c) => c.id === 'drop:drop-ring-1:2l_hybrid',
+    );
+    assert.ok(hybridCand);
+    assert.equal(
+      hybridCand!.cubeName,
+      'Bright Cube',
+      'Heroic auto cube should prefer Bright Cube on rare 2L lines',
+    );
+
+    const drop200NoMeso = evaluateDropMesoProgression(
+      { ...ANGELIC_BUSTER_HEROIC_PRESET, equipped: maxedQuanahDropItems },
+      heroicCfg,
+    );
+    assert.equal(drop200NoMeso.currentDropPct, 200);
+    assert.equal(drop200NoMeso.currentMesoPct, 0);
+    assert.equal(drop200NoMeso.isComplete, false);
+
+    const meso100Drop200: EquipmentItem[] = [
+      ...maxedQuanahDropItems,
+      {
+        ...dropRing,
+        id: 'h-meso-1',
+        slot: 'face',
+        potentialLines: [
+          { statKind: 'mesoPct', value: 20 },
+          { statKind: 'mesoPct', value: 20 },
+        ],
+      },
+      {
+        ...dropRing,
+        id: 'h-meso-2',
+        slot: 'eye',
+        potentialLines: [
+          { statKind: 'mesoPct', value: 20 },
+          { statKind: 'mesoPct', value: 20 },
+        ],
+      },
+      {
+        ...dropRing,
+        id: 'h-meso-3',
+        slot: 'earring',
+        potentialLines: [{ statKind: 'mesoPct', value: 20 }],
+      },
+    ];
+    const hMaxRep = evaluateDropMesoProgression(
+      { ...ANGELIC_BUSTER_HEROIC_PRESET, equipped: meso100Drop200 },
+      heroicCfg,
+    );
+    assert.equal(hMaxRep.currentDropPct, 200);
+    assert.equal(hMaxRep.currentMesoPct, 100);
+    assert.equal(hMaxRep.isComplete, true);
+    assert.deepEqual(hMaxRep.candidates, []);
+  });
+
+  it('defaults Pitched Boss and Quanah Slime/Daybreak to Mode 4 safeguard, honors per-item preset overrides, and suppresses phantom jewels on scanned armor', () => {
+    const sos: EquipmentItem = {
+      ...EREL_QUANAH_PRESET.equipped.find((i) => i.id === 'erel-pend')!,
+      stars: 18,
+    };
+    const slimeRing: EquipmentItem = {
+      ...sos,
+      id: 'slime-ring',
+      name: 'Guardian Angel Ring',
+      slot: 'ring',
+      stars: 18,
+      spareCategory: undefined,
+      sfPreset: undefined,
+    };
+    const daybreakPend: EquipmentItem = {
+      ...sos,
+      id: 'daybreak-pend',
+      name: 'Daybreak Pendant',
+      slot: 'pendant',
+      stars: 18,
+      spareCategory: undefined,
+      sfPreset: undefined,
+    };
+    const scannedLibaeHat: EquipmentItem = {
+      ...EREL_QUANAH_PRESET.equipped.find((i) => i.id === 'erel-hat')!,
+      id: 'scanned-hat-no-jewels',
+      socketColors: ['red', 'green', 'blue'],
+      socketedJewels: undefined,
+    };
+
+    const charSafe = {
+      ...EREL_QUANAH_PRESET,
+      equipped: [sos, slimeRing, daybreakPend, scannedLibaeHat],
+    };
+    const repSafe = enumerateUpgradeCandidates(charSafe, quanahCfg);
+
+    const sos22 = repSafe.candidates.find((c) => c.id === 'sf:erel-pend:22');
+    const slime22 = repSafe.candidates.find((c) => c.id === 'sf:slime-ring:22');
+    const daybreak22 = repSafe.candidates.find((c) => c.id === 'sf:daybreak-pend:22');
+    assert.ok(sos22 && slime22 && daybreak22);
+    assert.equal(sos22!.sfPresetUsed, 'full_safeguard_m4');
+    assert.equal(sos22!.expectedBooms, 0);
+    assert.equal(slime22!.sfPresetUsed, 'full_safeguard_m4');
+    assert.equal(slime22!.expectedBooms, 0);
+    assert.equal(daybreak22!.sfPresetUsed, 'full_safeguard_m4');
+    assert.equal(daybreak22!.expectedBooms, 0);
+
+    // Phantom empty-socket Jewel Lv.1 candidates are suppressed when socketedJewels is undefined
+    assert.equal(
+      repSafe.candidates.some(
+        (c) => c.itemId === 'scanned-hat-no-jewels' && c.system === 'jewel',
+      ),
+      false,
+    );
+
+    // Overriding preset to raw no_safeguard or safe_step_m3_m4 changes expected booms & cost
+    const charOverrides = {
+      ...EREL_QUANAH_PRESET,
+      equipped: [
+        { ...sos, sfPreset: 'no_safeguard' as const },
+        { ...daybreakPend, sfPreset: 'safe_step_m3_m4' as const },
+      ],
+    };
+    const repOver = enumerateUpgradeCandidates(charOverrides, quanahCfg);
+    const rawSos22 = repOver.candidates.find((c) => c.id === 'sf:erel-pend:22');
+    const stepDaybreak22 = repOver.candidates.find((c) => c.id === 'sf:daybreak-pend:22');
+    assert.ok(rawSos22 && stepDaybreak22);
+    assert.equal(rawSos22!.sfPresetUsed, 'no_safeguard');
+    assert.ok(rawSos22!.expectedBooms > 0.5);
+    assert.ok(rawSos22!.expectedCost < sos22!.expectedCost);
+    assert.equal(stepDaybreak22!.sfPresetUsed, 'safe_step_m3_m4');
+    assert.ok(stepDaybreak22!.expectedBooms > 0 && stepDaybreak22!.expectedBooms < rawSos22!.expectedBooms);
   });
 });

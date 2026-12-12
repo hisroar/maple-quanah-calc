@@ -1,11 +1,24 @@
 import { useState } from 'react';
-import { CLASS_REGISTRY, getClassProfile, type PotentialTier } from '@maple-opt/rate-data';
+import {
+  CLASS_REGISTRY,
+  DROP_MESO_ELIGIBLE_SLOTS,
+  STARFORCE_PRESET_LABELS,
+  classifyEquipmentCapabilities,
+  getClassProfile,
+  isDropMesoEligibleSlot,
+  type EnhancementMode,
+  type EquipSlot,
+  type PotentialTier,
+  type StarForcePresetId,
+} from '@maple-opt/rate-data';
 import {
   ANGELIC_BUSTER_HEROIC_PRESET,
   EREL_QUANAH_PRESET,
   type CharacterState,
   type EquipmentItem,
+  type EquipmentRole,
   type ReconciledCharacter,
+  type SpareCategory,
 } from '@maple-opt/optimizer';
 import { exportCharacterJson, importCharacterJson } from '../state/storage.ts';
 
@@ -15,6 +28,27 @@ export interface GearInspectorViewProps {
   readonly onUpdateChar: (next: CharacterState) => void;
   readonly onAddCharacter: (charState: CharacterState) => void;
 }
+
+const SPARE_CATEGORIES: readonly SpareCategory[] = [
+  'default',
+  'libae',
+  'dawn',
+  'gollux',
+  'arcane',
+  'eternal',
+  'cra',
+  'pitched',
+  'mapae',
+];
+
+const SF_PRESETS: readonly StarForcePresetId[] = [
+  'auto',
+  'full_safeguard_m4',
+  'safe_step_m3_m4',
+  'safeguard_15_17',
+  'no_safeguard',
+  'custom',
+];
 
 export function GearInspectorView({
   charState,
@@ -26,6 +60,14 @@ export function GearInspectorView({
     charState.equipped[0]?.id ?? '',
   );
   const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [roleFilter, setRoleFilter] = useState<'all' | 'damage' | 'drop'>('all');
+  const [showAddAccessory, setShowAddAccessory] = useState(false);
+  const [newAccSlot, setNewAccSlot] = useState<EquipSlot>('ring');
+  const [newAccRole, setNewAccRole] = useState<EquipmentRole>('drop');
+  const [newAccName, setNewAccName] = useState('Drop / Meso Accessory');
+  const [newAccLevel, setNewAccLevel] = useState(140);
+  const [newAccStars, setNewAccStars] = useState(0);
+  const [newAccPotTier, setNewAccPotTier] = useState<PotentialTier | 'none'>('legendary');
   const [jsonBuffer, setJsonBuffer] = useState<string>('');
   const [jsonMsg, setJsonMsg] = useState<string>('');
   const [newCharName, setNewCharName] = useState<string>('Reboot Mule');
@@ -37,6 +79,23 @@ export function GearInspectorView({
     charState.equipped.find((e) => e.id === selectedId) ?? charState.equipped[0];
   const profile = getClassProfile(charState.classId);
   const primaryStat = profile.primaryStats[0] ?? 'STR';
+
+  const selectedCaps = selectedItem
+    ? classifyEquipmentCapabilities(selectedItem.name, selectedItem.slot, {
+        isMapaeBadge: selectedItem.isMapaeBadge,
+        isHologram: selectedItem.isHologram,
+        starForceBlockedByOcr: selectedItem.canStarForce === false,
+        flameBlockedByOcr: selectedItem.canFlame === false,
+        potentialBlockedByOcr: selectedItem.canPotential === false,
+        serverMode: charState.serverMode,
+      })
+    : undefined;
+  const effectiveCanSf = selectedItem
+    ? (selectedItem.canStarForce ?? selectedCaps?.canStarForce ?? false)
+    : false;
+  const effectiveSfPreset: StarForcePresetId = selectedItem
+    ? (selectedItem.sfPreset ?? selectedCaps?.defaultSfPreset ?? 'auto')
+    : 'auto';
 
   const formatUtcShort = (iso?: string) =>
     iso ? iso.replace('T', ' ').replace(/:00Z$/, ' UTC').replace(/Z$/, ' UTC') : '';
@@ -75,6 +134,43 @@ export function GearInspectorView({
     onUpdateChar({ ...charState, equipped: presetEquipped });
   };
 
+  const handleAddAccessory = () => {
+    const cleanName =
+      newAccName.trim() || `${newAccRole === 'drop' ? 'Drop' : 'Bossing'} ${newAccSlot}`;
+    const caps = classifyEquipmentCapabilities(cleanName, newAccSlot, {
+      serverMode: charState.serverMode,
+    });
+    const newItem: EquipmentItem = {
+      id: `custom-${newAccSlot}-${newAccRole}-${Date.now()}`,
+      name: cleanName,
+      slot: newAccSlot,
+      gearRole: newAccRole,
+      itemLevel: Math.max(10, Math.min(300, newAccLevel || 140)),
+      stars: caps.canStarForce ? Math.max(0, Math.min(25, newAccStars || 0)) : 0,
+      baseStat: {},
+      sfStat: {},
+      flameStat: {},
+      baseAttack: 0,
+      sfAttack: 0,
+      flameAttack: 0,
+      isFlameAdvantaged: false,
+      potentialTier: caps.canPotential ? newAccPotTier : 'none',
+      potentialLines: [],
+      ownedSpares: 0,
+      canStarForce: caps.canStarForce,
+      canPotential: caps.canPotential,
+      canFlame: caps.canFlame,
+      isSpecialSkillRing: caps.isSpecialSkillRing,
+      spareCategory: caps.recommendedSpareCategory,
+    };
+    onUpdateChar({
+      ...charState,
+      equipped: [...charState.equipped, newItem],
+    });
+    setSelectedId(newItem.id);
+    setShowAddAccessory(false);
+  };
+
   const handleExport = () => {
     setJsonBuffer(exportCharacterJson(charState));
     setJsonMsg('Exported current character JSON below.');
@@ -105,16 +201,59 @@ export function GearInspectorView({
     });
   };
 
+  const filteredEquipped = charState.equipped.filter((item) => {
+    if (roleFilter === 'damage') return item.gearRole !== 'drop';
+    if (roleFilter === 'drop') return item.gearRole === 'drop';
+    return true;
+  });
+
+  const handleQuickAddPotLine = (statKind: 'dropPct' | 'mesoPct') => {
+    if (!selectedItem) return;
+    if (selectedItem.potentialLines.length >= 3) return;
+    const label =
+      statKind === 'dropPct' ? 'Item Drop Rate +20%' : 'Mesos Obtained +20%';
+    updateItem({
+      potentialTier: 'legendary',
+      potentialLines: [
+        ...selectedItem.potentialLines,
+        { statKind, value: 20, label },
+      ],
+    });
+  };
+
   return (
     <div className="grid-sidebar">
       {/* Equipment Matrix */}
       <section className="surface-panel" aria-label="Equipped Gear Matrix">
-        <div className="panel-header">
+        <div className="panel-header" style={{ flexWrap: 'wrap', gap: '10px' }}>
           <div>
             <h2 className="panel-title">Equipment Matrix ({charState.equipped.length} Slots)</h2>
-            <p className="panel-subtitle">Select any slot to edit stars, spares, potential, expiry, or delete gear</p>
+            <p className="panel-subtitle">
+              Separate Bossing damage gear from Drop/Farm accessories &amp; set per-item SF safeguards
+            </p>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: '4px' }}>
+              {(['all', 'damage', 'drop'] as const).map((rf) => (
+                <button
+                  key={rf}
+                  id={`btn-role-filter-${rf}`}
+                  type="button"
+                  className={`btn btn-sm ${roleFilter === rf ? 'btn-primary' : ''}`}
+                  onClick={() => setRoleFilter(rf)}
+                >
+                  {rf === 'all' ? 'All' : rf === 'damage' ? 'Bossing' : 'Drop / Farm'}
+                </button>
+              ))}
+            </div>
+            <button
+              id="btn-toggle-add-accessory"
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setShowAddAccessory((v) => !v)}
+            >
+              {showAddAccessory ? 'Close Add Form' : '+ Add Accessory'}
+            </button>
             {charState.equipped.length > 0 ? (
               confirmClearAll ? (
                 <>
@@ -159,9 +298,108 @@ export function GearInspectorView({
           </div>
         </div>
 
-        {charState.equipped.length === 0 ? (
+        {showAddAccessory && (
+          <div className="surface-elevated" style={{ marginBottom: '12px' }}>
+            <div style={{ fontWeight: 600, fontSize: '12.5px', marginBottom: '8px' }}>
+              Add Separate Damage or Drop/Farm Accessory
+            </div>
+            <div className="field-row">
+              <div className="field">
+                <label htmlFor="new-acc-slot">Slot</label>
+                <select
+                  id="new-acc-slot"
+                  className="select"
+                  value={newAccSlot}
+                  onChange={(e) => setNewAccSlot(e.target.value as EquipSlot)}
+                >
+                  {DROP_MESO_ELIGIBLE_SLOTS.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="new-acc-role">Role</label>
+                <select
+                  id="new-acc-role"
+                  className="select"
+                  value={newAccRole}
+                  onChange={(e) => setNewAccRole(e.target.value as EquipmentRole)}
+                >
+                  <option value="drop">Drop / Farm</option>
+                  <option value="damage">Bossing (Damage)</option>
+                </select>
+              </div>
+              <div className="field" style={{ flex: '1 1 180px' }}>
+                <label htmlFor="new-acc-name">Item Name</label>
+                <input
+                  id="new-acc-name"
+                  type="text"
+                  className="input"
+                  value={newAccName}
+                  onChange={(e) => setNewAccName(e.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="new-acc-lv">Lv</label>
+                <input
+                  id="new-acc-lv"
+                  type="number"
+                  min={10}
+                  max={300}
+                  className="input input-num"
+                  style={{ width: '72px' }}
+                  value={newAccLevel}
+                  onChange={(e) => setNewAccLevel(Number(e.target.value) || 140)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="new-acc-stars">Stars</label>
+                <input
+                  id="new-acc-stars"
+                  type="number"
+                  min={0}
+                  max={25}
+                  className="input input-num"
+                  style={{ width: '64px' }}
+                  value={newAccStars}
+                  onChange={(e) => setNewAccStars(Number(e.target.value) || 0)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="new-acc-pot">Pot Tier</label>
+                <select
+                  id="new-acc-pot"
+                  className="select"
+                  value={newAccPotTier}
+                  onChange={(e) => setNewAccPotTier(e.target.value as PotentialTier | 'none')}
+                >
+                  <option value="legendary">Legendary</option>
+                  <option value="unique">Unique</option>
+                  <option value="epic">Epic</option>
+                  <option value="rare">Rare</option>
+                  <option value="none">None</option>
+                </select>
+              </div>
+              <button
+                id="btn-submit-add-accessory"
+                type="button"
+                className="btn btn-primary btn-sm"
+                style={{ alignSelf: 'flex-end' }}
+                onClick={handleAddAccessory}
+              >
+                Add Item
+              </button>
+            </div>
+          </div>
+        )}
+
+        {filteredEquipped.length === 0 ? (
           <p style={{ fontSize: '12.5px', color: 'var(--ink-muted)' }}>
-            No equipment loaded for {charState.name}. Use Stream Capture (CV) to scan your own items, or click <strong>Load Demo Preset</strong> above to explore sample calculations.
+            {charState.equipped.length === 0
+              ? `No equipment loaded for ${charState.name}. Use Stream Capture (CV) to scan your own items, click + Add Accessory, or click Load Demo Preset.`
+              : 'No items match this role filter.'}
           </p>
         ) : (
           <div className="table-wrap">
@@ -173,13 +411,31 @@ export function GearInspectorView({
                   <th className="num">Stars</th>
                   <th>Potential</th>
                   <th className="num">Spares</th>
-                  <th>Sockets / Notes</th>
+                  <th>Notes / Rules</th>
                   <th></th>
                 </tr>
               </thead>
               <tbody>
-                {charState.equipped.map((item) => {
+                {filteredEquipped.map((item) => {
                   const isSelected = selectedItem?.id === item.id;
+                  const itemCaps = classifyEquipmentCapabilities(item.name, item.slot, {
+                    isMapaeBadge: item.isMapaeBadge,
+                    isHologram: item.isHologram,
+                    starForceBlockedByOcr: item.canStarForce === false,
+                    flameBlockedByOcr: item.canFlame === false,
+                    potentialBlockedByOcr: item.canPotential === false,
+                    serverMode: charState.serverMode,
+                  });
+                  const itemCanSf = item.canStarForce ?? itemCaps.canStarForce;
+                  const itemPreset = item.sfPreset ?? itemCaps.defaultSfPreset;
+                  const itemDropPct = item.potentialLines.reduce(
+                    (s, l) => s + (l.statKind === 'dropPct' ? l.value : 0),
+                    0,
+                  );
+                  const itemMesoPct = item.potentialLines.reduce(
+                    (s, l) => s + (l.statKind === 'mesoPct' ? l.value : 0),
+                    0,
+                  );
                   return (
                     <tr
                       key={item.id}
@@ -192,6 +448,16 @@ export function GearInspectorView({
                       <td style={{ textTransform: 'capitalize' }}>{item.slot}</td>
                       <td>
                         <span style={{ fontWeight: 600 }}>{item.name}</span>
+                        {item.gearRole === 'drop' && (
+                          <span className="badge badge-emerald" style={{ marginLeft: '6px' }}>
+                            Drop/Farm
+                          </span>
+                        )}
+                        {(item.isSpecialSkillRing ?? itemCaps.isSpecialSkillRing) && (
+                          <span className="badge badge-gold" style={{ marginLeft: '6px' }}>
+                            Skill Ring
+                          </span>
+                        )}
                         {item.isHologram && (
                           <span className="badge badge-terracotta" style={{ marginLeft: '6px' }}>
                             Temp Hologram
@@ -212,9 +478,23 @@ export function GearInspectorView({
                           </span>
                         )}
                       </td>
-                      <td className="num">{item.stars}★</td>
+                      <td className="num">
+                        {itemCanSf ? (
+                          `${item.stars}★`
+                        ) : (
+                          <span style={{ color: 'var(--ink-muted)', fontSize: '11px' }}>
+                            No SF
+                          </span>
+                        )}
+                      </td>
                       <td>
                         <span className="badge">{item.potentialTier}</span>
+                        {item.gearRole === 'drop' && (itemDropPct > 0 || itemMesoPct > 0) && (
+                          <span className="mono" style={{ marginLeft: '6px', fontSize: '11px', color: 'var(--accent-emerald)' }}>
+                            {itemDropPct > 0 ? `+${itemDropPct}%D` : ''}
+                            {itemMesoPct > 0 ? ` +${itemMesoPct}%M` : ''}
+                          </span>
+                        )}
                       </td>
                       <td className="num">{item.ownedSpares}</td>
                       <td>
@@ -227,6 +507,18 @@ export function GearInspectorView({
                                 title={`Socket #${i + 1}: ${sc}`}
                               />
                             ))}
+                          </span>
+                        ) : itemCanSf && item.gearRole !== 'drop' && itemPreset !== 'auto' ? (
+                          <span className="badge badge-gold" style={{ fontSize: '10.5px' }}>
+                            {itemPreset === 'full_safeguard_m4'
+                              ? 'M4 Safe'
+                              : itemPreset === 'safe_step_m3_m4'
+                                ? 'M3→M4'
+                                : itemPreset === 'safeguard_15_17'
+                                  ? 'SG 15–17'
+                                  : itemPreset === 'no_safeguard'
+                                    ? 'Raw M1'
+                                    : 'Custom SF'}
                           </span>
                         ) : (
                           <span style={{ color: 'var(--ink-muted)', fontSize: '11.5px' }}>
@@ -266,6 +558,7 @@ export function GearInspectorView({
                 <h2 className="panel-title">{selectedItem.name}</h2>
                 <p className="panel-subtitle">
                   {selectedItem.slot.toUpperCase()} · Lv.{selectedItem.itemLevel}
+                  {selectedCaps?.reason ? ` · ${selectedCaps.reason}` : ''}
                 </p>
               </div>
               <button
@@ -280,6 +573,22 @@ export function GearInspectorView({
             </div>
 
             <div className="field-row">
+              {isDropMesoEligibleSlot(selectedItem.slot) && (
+                <div className="field">
+                  <label htmlFor="edit-gear-role">Gear Role</label>
+                  <select
+                    id="edit-gear-role"
+                    className="select"
+                    value={selectedItem.gearRole ?? 'damage'}
+                    onChange={(e) =>
+                      updateItem({ gearRole: e.target.value as EquipmentRole })
+                    }
+                  >
+                    <option value="damage">Bossing (Damage)</option>
+                    <option value="drop">Drop / Farm</option>
+                  </select>
+                </div>
+              )}
               <div className="field">
                 <label htmlFor="edit-stars">Stars</label>
                 <input
@@ -287,8 +596,9 @@ export function GearInspectorView({
                   type="number"
                   min={0}
                   max={30}
+                  disabled={!effectiveCanSf}
                   className="input input-num"
-                  value={selectedItem.stars}
+                  value={effectiveCanSf ? selectedItem.stars : 0}
                   onChange={(e) =>
                     updateItem({
                       stars: Math.max(0, Math.min(30, Number(e.target.value) || 0)),
@@ -360,6 +670,20 @@ export function GearInspectorView({
               </div>
               <label className="checkbox-label" style={{ alignSelf: 'flex-end' }}>
                 <input
+                  id="chk-can-starforce"
+                  type="checkbox"
+                  checked={effectiveCanSf}
+                  onChange={(e) =>
+                    updateItem({
+                      canStarForce: e.target.checked,
+                      stars: e.target.checked ? selectedItem.stars : 0,
+                    })
+                  }
+                />
+                Starforceable
+              </label>
+              <label className="checkbox-label" style={{ alignSelf: 'flex-end' }}>
+                <input
                   id="chk-temp-hologram"
                   type="checkbox"
                   checked={Boolean(selectedItem.isHologram)}
@@ -374,6 +698,89 @@ export function GearInspectorView({
               </label>
             </div>
 
+            {effectiveCanSf &&
+              !selectedItem.isHologram &&
+              !(selectedItem.isSpecialSkillRing ?? selectedCaps?.isSpecialSkillRing) &&
+              selectedItem.gearRole !== 'drop' && (
+                <>
+                  <div className="divider" />
+                  <div className="field-row">
+                    <div className="field" style={{ flex: '1 1 220px' }}>
+                      <label htmlFor="edit-sf-preset">
+                        SF Safeguard Preset
+                        {selectedItem.sfPreset === undefined && selectedCaps && (
+                          <span style={{ color: 'var(--ink-muted)', marginLeft: '6px' }}>
+                            (default: {selectedCaps.defaultSfPreset})
+                          </span>
+                        )}
+                      </label>
+                      <select
+                        id="edit-sf-preset"
+                        className="select"
+                        value={effectiveSfPreset}
+                        onChange={(e) =>
+                          updateItem({ sfPreset: e.target.value as StarForcePresetId })
+                        }
+                      >
+                        {SF_PRESETS.map((pid) => (
+                          <option key={pid} value={pid}>
+                            {STARFORCE_PRESET_LABELS[pid]}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <div className="field">
+                      <label htmlFor="edit-spare-cat">Spare Category</label>
+                      <select
+                        id="edit-spare-cat"
+                        className="select"
+                        value={
+                          selectedItem.spareCategory ??
+                          selectedCaps?.recommendedSpareCategory ??
+                          'default'
+                        }
+                        onChange={(e) =>
+                          updateItem({ spareCategory: e.target.value as SpareCategory })
+                        }
+                      >
+                        {SPARE_CATEGORIES.map((sc) => (
+                          <option key={sc} value={sc}>
+                            {sc}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  {effectiveSfPreset === 'custom' && (
+                    <div className="field-row" style={{ marginTop: '8px' }}>
+                      {[15, 16, 17, 18, 19, 20, 21].map((star) => (
+                        <div key={star} className="field">
+                          <label htmlFor={`custom-mode-${star}`}>{star}★</label>
+                          <select
+                            id={`custom-mode-${star}`}
+                            className="select"
+                            value={selectedItem.sfCustomModes?.[star] ?? 1}
+                            onChange={(e) =>
+                              updateItem({
+                                sfCustomModes: {
+                                  ...selectedItem.sfCustomModes,
+                                  [star]: Number(e.target.value) as EnhancementMode,
+                                },
+                              })
+                            }
+                          >
+                            <option value={1}>M1</option>
+                            <option value={2}>M2</option>
+                            <option value={3}>M3</option>
+                            <option value={4}>M4</option>
+                          </select>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </>
+              )}
+
             <div className="divider" />
             <div style={{ fontSize: '12px', color: 'var(--ink-secondary)' }}>
               <strong>Potential Lines:</strong>{' '}
@@ -383,6 +790,36 @@ export function GearInspectorView({
                     .join(' · ')
                 : 'None'}
             </div>
+            {isDropMesoEligibleSlot(selectedItem.slot) &&
+              selectedItem.gearRole === 'drop' && (
+                <div className="field-row" style={{ marginTop: '8px', gap: '6px' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={selectedItem.potentialLines.length >= 3}
+                    onClick={() => handleQuickAddPotLine('dropPct')}
+                  >
+                    +20% Drop
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={selectedItem.potentialLines.length >= 3}
+                    onClick={() => handleQuickAddPotLine('mesoPct')}
+                  >
+                    +20% Meso
+                  </button>
+                  {selectedItem.potentialLines.length > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => updateItem({ potentialLines: [] })}
+                    >
+                      Clear Pots
+                    </button>
+                  )}
+                </div>
+              )}
             {selectedItem.equipSkills && selectedItem.equipSkills.length > 0 && (
               <div style={{ fontSize: '12px', color: 'var(--accent-gold)', marginTop: '6px' }}>
                 <strong>Equip Skills:</strong> {selectedItem.equipSkills.join(' · ')}

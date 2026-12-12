@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   QUANAH_LIBAE_SKILL_SLOTS,
+  classifyEquipmentCapabilities,
+  isDropMesoEligibleSlot,
   type EquipSlot,
   type PotentialTier,
 } from '@maple-opt/rate-data';
@@ -12,6 +14,7 @@ import type {
 import type {
   CharacterState,
   EquipmentItem,
+  EquipmentRole,
   PotentialLineEntry,
 } from '@maple-opt/optimizer';
 import { playCaptureChime } from '../capture/audio.ts';
@@ -32,6 +35,7 @@ interface ReviewItem {
   readonly kind: 'tooltip' | 'stat_window';
   readonly name: string;
   readonly slot: EquipSlot | 'unknown';
+  readonly gearRole?: EquipmentRole;
   readonly stars: number;
   readonly itemLevel: number;
   readonly potentialTier: PotentialTier | 'none';
@@ -155,16 +159,25 @@ function applyReviewItemToCharacter(
   if (rev.tooltip && rev.slot !== 'unknown') {
     const tt = rev.tooltip;
     const allowLibaeExtras = isLibaeSlot(rev.slot);
+    const revRole: EquipmentRole =
+      isDropMesoEligibleSlot(rev.slot) && rev.gearRole === 'drop'
+        ? 'drop'
+        : 'damage';
     const multiSlotCap = rev.slot === 'ring' ? 4 : rev.slot === 'pendant' ? 2 : 1;
-    const sameSlotItems = state.equipped.filter((eq) => eq.slot === rev.slot);
-    const matchedByName = sameSlotItems.find(
+    // Partition Damage vs Drop accessories so Drop items never overwrite Bossing gear
+    const sameRoleSlotItems = state.equipped.filter(
+      (eq) => eq.slot === rev.slot && (eq.gearRole ?? 'damage') === revRole,
+    );
+    const matchedByName = sameRoleSlotItems.find(
       (eq) => eq.name.toLowerCase() === rev.name.trim().toLowerCase(),
     );
     const existing =
       multiSlotCap > 1
         ? matchedByName ??
-          (sameSlotItems.length >= multiSlotCap ? sameSlotItems[0] : undefined)
-        : sameSlotItems[0];
+          (sameRoleSlotItems.length >= multiSlotCap
+            ? sameRoleSlotItems[0]
+            : undefined)
+        : sameRoleSlotItems[0];
 
     const resolvedPots =
       rev.potentialLines && rev.potentialLines.length > 0
@@ -173,12 +186,22 @@ function applyReviewItemToCharacter(
           ? tt.potentialLines.map((p) => p.value)
           : existing?.potentialLines ?? [];
 
+    const caps = classifyEquipmentCapabilities(rev.name, rev.slot, {
+      isMapaeBadge: /mapae/i.test(rev.name) || existing?.isMapaeBadge,
+      isHologram: tt.isTemporary.value || existing?.isHologram,
+      starForceBlockedByOcr: tt.canStarForce === false,
+      flameBlockedByOcr: tt.canFlame === false,
+      potentialBlockedByOcr: tt.canPotential === false,
+      serverMode: state.serverMode,
+    });
+
     const nextEquip: EquipmentItem = {
-      id: existing?.id ?? `scan-${rev.slot}-${Date.now()}-${uniqueSuffix}`,
+      id: existing?.id ?? `scan-${rev.slot}-${revRole}-${Date.now()}-${uniqueSuffix}`,
       name: rev.name,
       slot: rev.slot,
+      gearRole: isDropMesoEligibleSlot(rev.slot) ? revRole : 'damage',
       itemLevel: rev.itemLevel,
-      stars: rev.stars,
+      stars: caps.canStarForce ? rev.stars : 0,
       baseStat: Object.keys(tt.baseStat).length > 0 ? tt.baseStat : existing?.baseStat ?? {},
       sfStat: Object.keys(tt.sfStat).length > 0 ? tt.sfStat : existing?.sfStat ?? {},
       flameStat: Object.keys(tt.flameStat).length > 0 ? tt.flameStat : existing?.flameStat ?? {},
@@ -191,6 +214,12 @@ function applyReviewItemToCharacter(
       potentialTier: rev.potentialTier,
       potentialLines: resolvedPots,
       ownedSpares: existing?.ownedSpares ?? 0,
+      canStarForce: tt.canStarForce === false ? false : existing?.canStarForce,
+      canFlame: tt.canFlame === false ? false : existing?.canFlame,
+      canPotential: tt.canPotential === false ? false : existing?.canPotential,
+      isSpecialSkillRing: caps.isSpecialSkillRing || existing?.isSpecialSkillRing,
+      sfPreset: existing?.sfPreset,
+      sfCustomModes: existing?.sfCustomModes,
       isLibae: /libae/i.test(rev.name) || existing?.isLibae,
       isHologram: tt.isTemporary.value || existing?.isHologram,
       expiresAtIso: tt.isTemporary.value
@@ -208,7 +237,7 @@ function applyReviewItemToCharacter(
           : existing?.socketColors
         : undefined,
       socketedJewels: allowLibaeExtras ? existing?.socketedJewels : undefined,
-      spareCategory: existing?.spareCategory,
+      spareCategory: existing?.spareCategory ?? caps.recommendedSpareCategory,
     };
 
     const replaced = existing
@@ -440,12 +469,28 @@ export function StreamCaptureView({
             if (level === 'green') {
               playCaptureChime(audioEnabled);
             }
+            const itemCaps =
+              tt.slot.value !== 'unknown'
+                ? classifyEquipmentCapabilities(tt.name.value, tt.slot.value, {
+                    serverMode: charState.serverMode,
+                  })
+                : undefined;
+            const hasDropOrMesoLine = tt.potentialLines.some(
+              (p) => p.value.statKind === 'dropPct' || p.value.statKind === 'mesoPct',
+            );
+            const autoGearRole: EquipmentRole =
+              tt.slot.value !== 'unknown' &&
+              isDropMesoEligibleSlot(tt.slot.value) &&
+              (hasDropOrMesoLine || Boolean(itemCaps?.isGreedPendant))
+                ? 'drop'
+                : 'damage';
             const entry: ReviewItem = {
               id: `rev-eq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
               capturedAt: new Date().toLocaleTimeString(),
               kind: 'tooltip',
               name: tt.name.value,
               slot: tt.slot.value,
+              gearRole: autoGearRole,
               stars: tt.stars.value,
               itemLevel: tt.itemLevel.value,
               potentialTier: tt.potentialTier.value,
@@ -927,6 +972,24 @@ export function StreamCaptureView({
                         <label>Pot</label>
                         <span className="badge">{rev.potentialTier}</span>
                       </div>
+                      {rev.slot !== 'unknown' && isDropMesoEligibleSlot(rev.slot) && (
+                        <div className="field">
+                          <label>Role</label>
+                          <select
+                            className="select"
+                            aria-label={`${rev.name} gear role`}
+                            value={rev.gearRole ?? 'damage'}
+                            onChange={(e) =>
+                              updateReviewField(rev.id, {
+                                gearRole: e.target.value as EquipmentRole,
+                              })
+                            }
+                          >
+                            <option value="damage">Bossing</option>
+                            <option value="drop">Drop / Farm</option>
+                          </select>
+                        </div>
+                      )}
                     </div>
                   ) : (
                     <div style={{ fontSize: '12px', color: 'var(--ink-secondary)', marginBottom: '8px' }} className="mono">

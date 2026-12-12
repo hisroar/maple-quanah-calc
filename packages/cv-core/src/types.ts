@@ -66,6 +66,9 @@ export interface ParsedTooltipItem {
   readonly baseAttack: number;
   readonly sfAttack: number;
   readonly flameAttack: number;
+  readonly canStarForce?: boolean;
+  readonly canFlame?: boolean;
+  readonly canPotential?: boolean;
   readonly potentialTier: ConfidenceField<PotentialTier | 'none'>;
   readonly potentialLines: readonly ConfidenceField<PotentialLineEntry>[];
   readonly equipSkills: readonly ConfidenceField<QuanahEquipSkillId>[];

@@ -1,4 +1,5 @@
 import type {
+  EnhancementMode,
   EquipSlot,
   JewelColor,
   LibaeArmorSlot,
@@ -7,6 +8,7 @@ import type {
   PotentialTier,
   QuanahBuildId,
   QuanahEquipSkillId,
+  StarForcePresetId,
 } from '@maple-opt/rate-data';
 import type { StarForceEventFlags } from '@maple-opt/prob-core';
 import type {
@@ -23,10 +25,13 @@ import type {
 
 export type ServerMode = 'quanah' | 'heroic';
 
+export type EquipmentRole = 'damage' | 'drop';
+
 export type SpareCategory =
   | 'libae'
   | 'cra'
   | 'gollux'
+  | 'dawn'
   | 'arcane'
   | 'eternal'
   | 'pitched'
@@ -82,6 +87,13 @@ export interface EquipmentItem {
   readonly potentialTier: PotentialTier | 'none';
   readonly potentialLines: readonly PotentialLineEntry[];
   readonly ownedSpares: number;
+  readonly gearRole?: EquipmentRole;
+  readonly canStarForce?: boolean;
+  readonly canPotential?: boolean;
+  readonly canFlame?: boolean;
+  readonly isSpecialSkillRing?: boolean;
+  readonly sfPreset?: StarForcePresetId;
+  readonly sfCustomModes?: Readonly<Record<number, EnhancementMode>>;
   readonly isLibae?: boolean;
   readonly isHologram?: boolean;
   readonly isMapaeBadge?: boolean;
@@ -219,6 +231,7 @@ export interface UpgradeCandidate {
   readonly sparesOwned: number;
   readonly sparesNeeded: number;
   readonly recommendedModeSummary: string;
+  readonly sfPresetUsed?: StarForcePresetId;
   readonly transfersOnWorldLeap: boolean;
   readonly blocked: boolean;
   readonly blockedReason?: string;
@@ -235,7 +248,7 @@ export interface BlockedItemNotice {
   readonly itemId: string;
   readonly itemName: string;
   readonly slot: EquipSlot;
-  readonly category: 'hologram_temporary' | 'mapae_badge';
+  readonly category: 'hologram_temporary' | 'mapae_badge' | 'special_skill_ring';
   readonly expiresAtIso?: string;
   readonly reason: string;
 }
@@ -267,4 +280,55 @@ export interface BudgetRoadmapResult {
   readonly finalState: CharacterState;
   readonly initialReconciled: ReconciledCharacter;
   readonly finalReconciled: ReconciledCharacter;
+}
+
+export interface DropMesoSlotSummary {
+  readonly itemId: string;
+  readonly itemName: string;
+  readonly slot: EquipSlot;
+  readonly dropPct: number;
+  readonly mesoPct: number;
+  readonly potentialTier: PotentialTier | 'none';
+  readonly isGreedPendant: boolean;
+  readonly countedTowardCap: boolean;
+}
+
+export interface DropMesoCandidate {
+  readonly id: string;
+  readonly itemId: string | null;
+  readonly itemName: string;
+  readonly slot: EquipSlot | 'new_slot';
+  readonly title: string;
+  readonly detail: string;
+  readonly addedDropPct: number;
+  readonly addedMesoPct: number;
+  readonly isDoubleLine: boolean;
+  readonly currency: UpgradeCurrency;
+  readonly cubeName: string;
+  readonly expectedCost: number;
+  readonly p50Cost: number;
+  readonly p90Cost: number;
+  readonly expectedRolls: number;
+  readonly farmingHours: number;
+  readonly costPer20Pct: number;
+  readonly warningNote?: string;
+  readonly apply?: (state: CharacterState) => CharacterState;
+}
+
+export interface DropMesoProgressionReport {
+  readonly serverMode: ServerMode;
+  readonly currentDropPct: number;
+  readonly rawDropPct: number;
+  readonly maxDropPct: number;
+  readonly currentMesoPct: number;
+  readonly rawMesoPct: number;
+  readonly maxMesoPct: number;
+  readonly isComplete: boolean;
+  readonly hasGreedPendant: boolean;
+  readonly equippedDropCount: number;
+  readonly maxAccessorySlots: number;
+  readonly missingSlotLabels: readonly string[];
+  readonly slotSummaries: readonly DropMesoSlotSummary[];
+  readonly misplacedDropItems: readonly EquipmentItem[];
+  readonly candidates: readonly DropMesoCandidate[];
 }

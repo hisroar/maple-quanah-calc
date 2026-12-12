@@ -808,6 +808,9 @@ describe('CV & OCR Pipeline Golden Frame Verification (1080p & 1440p)', () => {
     });
     assert.equal(ring.name.value, 'Heroic Awake Ring (Lv. 4)');
     assert.equal(ring.slot.value, 'ring');
+    assert.equal(ring.canStarForce, false);
+    assert.equal(ring.canFlame, false);
+    assert.equal(ring.canPotential, undefined);
     assert.deepEqual(
       ring.potentialLines.map((p) => `${p.value.statKind}:${p.value.value}`),
       ['dropPct:20', 'strPct:12', 'strPct:9'],

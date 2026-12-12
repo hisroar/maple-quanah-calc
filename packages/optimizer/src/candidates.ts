@@ -3,12 +3,15 @@ import {
   QUANAH_ENHANCEMENT_COSTS,
   QUANAH_EQUIP_SKILLS,
   QUANAH_LIBAE_SKILL_SLOTS,
+  classifyEquipmentCapabilities,
   getClassProfile,
   getMaxStarForLevel,
   getPotentialLinePool,
   getStarForceStatDelta,
+  resolveStarForcePresetModes,
   type CubeConfig,
   type CubeType,
+  type EnhancementMode,
   type EquipSlot,
   type FlameOptionDef,
   type JewelColor,
@@ -17,6 +20,7 @@ import {
   type PotentialPoolOptions,
   type PotentialTier,
   type QuanahEquipSkillId,
+  type StarForcePresetId,
   type StatType,
 } from '@maple-opt/rate-data';
 import {
@@ -25,6 +29,7 @@ import {
   evaluateFlameDistribution,
   optimizeStarForceModes,
   simulateStarForceMonteCarlo,
+  solveStarForceMarkov,
   type EnhancementRuleset,
   type PotentialOutcome,
 } from '@maple-opt/prob-core';
@@ -71,7 +76,7 @@ import type {
   UpgradeSystem,
 } from './types.ts';
 
-interface PotentialBucketEntry {
+export interface PotentialBucketEntry {
   readonly key: string;
   readonly prob: number;
   readonly lines: readonly [PotentialOption, PotentialOption, PotentialOption];
@@ -79,7 +84,7 @@ interface PotentialBucketEntry {
 
 const POTENTIAL_BUCKET_CACHE = new Map<string, readonly PotentialBucketEntry[]>();
 
-function getCachedPotentialBuckets(
+export function getCachedPotentialBuckets(
   slot: EquipSlot,
   tier: PotentialTier,
   itemLevel: number,
@@ -121,64 +126,6 @@ function getCachedPotentialBuckets(
   return buckets;
 }
 
-const SLOTS_WITH_STARFORCE = new Set<EquipSlot>([
-  'weapon',
-  'hat',
-  'top',
-  'bottom',
-  'overall',
-  'shoes',
-  'gloves',
-  'cape',
-  'shoulder',
-  'face',
-  'eye',
-  'earring',
-  'ring',
-  'pendant',
-  'belt',
-  'heart',
-  'badge',
-]);
-
-const SLOTS_WITH_POTENTIAL = new Set<EquipSlot>([
-  'weapon',
-  'secondary',
-  'emblem',
-  'hat',
-  'top',
-  'bottom',
-  'overall',
-  'shoes',
-  'gloves',
-  'cape',
-  'shoulder',
-  'face',
-  'eye',
-  'earring',
-  'ring',
-  'pendant',
-  'belt',
-  'heart',
-]);
-
-const SLOTS_WITH_FLAME = new Set<EquipSlot>([
-  'weapon',
-  'hat',
-  'top',
-  'bottom',
-  'overall',
-  'shoes',
-  'gloves',
-  'cape',
-  'face',
-  'eye',
-  'earring',
-  'pendant',
-  'belt',
-  'pocket',
-]);
-
 const LIBAE_SLOT_SET = new Set<string>([
   'hat',
   'top',
@@ -207,10 +154,17 @@ function currencyRatePerHour(
   }
 }
 
-function getSpareHours(item: EquipmentItem, config: OptimizerConfig): number {
+function getSpareHours(
+  item: EquipmentItem,
+  config: OptimizerConfig,
+): number {
   const cat =
     item.spareCategory ??
-    (item.isLibae ? 'libae' : item.isMapaeBadge ? 'mapae' : 'default');
+    classifyEquipmentCapabilities(item.name, item.slot, {
+      isMapaeBadge: item.isMapaeBadge,
+      isHologram: item.isHologram,
+      serverMode: config.serverMode,
+    }).recommendedSpareCategory;
   return (
     config.farmRates.spareHoursByCategory[cat] ??
     config.farmRates.spareHoursByCategory.default ??
@@ -397,6 +351,7 @@ function makeCandidateObject(params: {
   sparesNeeded: number;
   extraHoursFromSpares?: number;
   recommendedModeSummary: string;
+  sfPresetUsed?: StarForcePresetId;
   itemRef?: EquipmentItem;
   apply: (state: CharacterState) => CharacterState;
 }): UpgradeCandidate {
@@ -498,6 +453,7 @@ function makeCandidateObject(params: {
     sparesOwned: params.sparesOwned,
     sparesNeeded: params.sparesNeeded,
     recommendedModeSummary: params.recommendedModeSummary,
+    sfPresetUsed: params.sfPresetUsed,
     transfersOnWorldLeap: transfers,
     blocked: !scored.eligible,
     blockedReason: scored.blockedReason,
@@ -551,7 +507,34 @@ export function enumerateUpgradeCandidates(
   const flameDistCache = new Map<string, ReturnType<typeof evaluateFlameDistribution>>();
 
   for (const item of state.equipped) {
-    // 1. Quanah Hologram & Mapae Policy Screening
+    // 0. Exclude Drop/Farm gear from Bossing FD & upgrade candidates
+    if (item.gearRole === 'drop') {
+      continue;
+    }
+
+    const caps = classifyEquipmentCapabilities(item.name, item.slot, {
+      isMapaeBadge: item.isMapaeBadge,
+      isHologram: item.isHologram,
+      starForceBlockedByOcr: item.canStarForce === false,
+      flameBlockedByOcr: item.canFlame === false,
+      potentialBlockedByOcr: item.canPotential === false,
+      serverMode: state.serverMode,
+    });
+
+    // 1. Policy Screening: Special Skill Rings (Oz) & Quanah Hologram / Mapae
+    if (item.isSpecialSkillRing ?? caps.isSpecialSkillRing) {
+      blockedNotices.push({
+        itemId: item.id,
+        itemName: item.name,
+        slot: item.slot,
+        category: 'special_skill_ring',
+        reason:
+          caps.reason ??
+          'Special Skill Ring (Oz) cannot be star forced, potentialed, or flamed.',
+      });
+      continue;
+    }
+
     if (state.serverMode === 'quanah') {
       const cls = classifyQuanahItem({
         name: item.name,
@@ -582,12 +565,13 @@ export function enumerateUpgradeCandidates(
       }
     }
 
-    // 2. Star Force Candidates
-    const isMapae = Boolean(item.isMapaeBadge || (item.slot === 'badge' && /mapae/i.test(item.name)));
-    const sfEligible =
-      state.serverMode === 'quanah'
-        ? isMapae || (SLOTS_WITH_STARFORCE.has(item.slot) && item.slot !== 'badge')
-        : SLOTS_WITH_STARFORCE.has(item.slot) && item.slot !== 'badge';
+    // 2. Star Force Candidates (strictly gated by curated capabilities + OCR flags)
+    const isMapae = Boolean(
+      item.isMapaeBadge || (item.slot === 'badge' && /\bmapae\b/i.test(item.name)),
+    );
+    const sfEligible = isMapae
+      ? state.serverMode === 'quanah'
+      : item.canStarForce ?? caps.canStarForce;
 
     if (sfEligible) {
       const sfRuleset: EnhancementRuleset =
@@ -625,24 +609,80 @@ export function enumerateUpgradeCandidates(
         const spareHours = getSpareHours(item, config);
         const spareValue = spareHours * sfRate;
 
+        const effectivePreset: StarForcePresetId =
+          item.sfPreset ?? (isMapae ? 'auto' : caps.defaultSfPreset);
+        const fixedModes = resolveStarForcePresetModes(
+          effectivePreset,
+          item.sfCustomModes,
+        );
+
         const targets = [...milestoneSet].sort((a, b) => a - b).slice(0, 3);
         for (const targetStar of targets) {
-          const opt = optimizeStarForceModes(sfRuleset, {
-            itemLevel: item.itemLevel,
-            currentStar: item.stars,
-            targetStar,
-            spareValue,
-            events: config.sfEvents,
-          });
+          let expectedCost: number;
+          let expectedBooms: number;
+          let expectedAttempts: number;
+          let zeroBoomProbability: number;
+          let modeSummary: string;
+          let mcModesByStar: Readonly<Record<number, EnhancementMode>>;
+          let mcSafeguard = false;
+
+          if (fixedModes !== null) {
+            const solvedFixed = solveStarForceMarkov(sfRuleset, {
+              itemLevel: item.itemLevel,
+              currentStar: item.stars,
+              targetStar,
+              modesByStar: fixedModes,
+              safeguard: false,
+              events: config.sfEvents,
+            });
+            expectedCost = solvedFixed.expectedCost;
+            expectedBooms = solvedFixed.expectedBooms;
+            expectedAttempts = solvedFixed.expectedAttempts;
+            zeroBoomProbability = solvedFixed.zeroBoomProbability;
+            mcModesByStar = fixedModes;
+            if (effectivePreset === 'full_safeguard_m4') {
+              modeSummary = 'Full Safeguard (Mode 4 · 0 Boom)';
+            } else if (effectivePreset === 'safe_step_m3_m4') {
+              modeSummary = 'Safe Step (M3 · M4@21★)';
+            } else if (effectivePreset === 'safeguard_15_17') {
+              modeSummary = 'Safeguard 15–17★';
+            } else if (effectivePreset === 'no_safeguard') {
+              modeSummary = 'Raw Tap (Mode 1)';
+            } else {
+              modeSummary = `Custom (${summarizeModePolicy(
+                fixedModes,
+                item.stars,
+                targetStar,
+              )})`;
+            }
+          } else {
+            const opt = optimizeStarForceModes(sfRuleset, {
+              itemLevel: item.itemLevel,
+              currentStar: item.stars,
+              targetStar,
+              spareValue,
+              events: config.sfEvents,
+            });
+            expectedCost = opt.expectedCost;
+            expectedBooms = opt.expectedBooms;
+            expectedAttempts = opt.expectedAttempts;
+            zeroBoomProbability = opt.zeroBoomProbability;
+            mcModesByStar = opt.policy;
+            mcSafeguard =
+              state.serverMode === 'heroic'
+                ? Boolean(config.sfSafeguard15To17)
+                : false;
+            modeSummary = summarizeModePolicy(opt.policy, item.stars, targetStar);
+          }
+
           const mc = simulateStarForceMonteCarlo(
             sfRuleset,
             {
               itemLevel: item.itemLevel,
               currentStar: item.stars,
               targetStar,
-              modesByStar: opt.policy,
-              safeguard:
-                state.serverMode === 'heroic' ? config.sfSafeguard15To17 : false,
+              modesByStar: mcModesByStar,
+              safeguard: mcSafeguard,
               events: config.sfEvents,
             },
             { trials: mcTrials, seed: 1000 + targetStar * 31 },
@@ -695,9 +735,12 @@ export function enumerateUpgradeCandidates(
           );
 
           if (fdGainPct > 0.001) {
-            const sparesNeeded = Math.max(0, Math.ceil(opt.expectedBooms) - item.ownedSpares);
+            const sparesNeeded = Math.max(
+              0,
+              Math.ceil(expectedBooms) - item.ownedSpares,
+            );
             const excessBoomHours =
-              Math.max(0, opt.expectedBooms - item.ownedSpares) * spareHours;
+              Math.max(0, expectedBooms - item.ownedSpares) * spareHours;
 
             candidates.push(
               makeCandidateObject({
@@ -715,20 +758,17 @@ export function enumerateUpgradeCandidates(
                 detail: `+${sfDelta.stat} Stat, +${sfDelta.attack} ${profile.attackType}`,
                 fdGainPct,
                 currency: sfCurrency,
-                expectedCost: opt.expectedCost,
+                expectedCost,
                 p50Cost: mc.p50Cost,
                 p90Cost: mc.p90Cost,
-                expectedRollsOrAttempts: opt.expectedAttempts,
-                expectedBooms: opt.expectedBooms,
-                zeroBoomProbability: opt.zeroBoomProbability,
+                expectedRollsOrAttempts: expectedAttempts,
+                expectedBooms,
+                zeroBoomProbability,
                 sparesOwned: item.ownedSpares,
                 sparesNeeded,
                 extraHoursFromSpares: excessBoomHours,
-                recommendedModeSummary: summarizeModePolicy(
-                  opt.policy,
-                  item.stars,
-                  targetStar,
-                ),
+                recommendedModeSummary: modeSummary,
+                sfPresetUsed: effectivePreset,
                 itemRef: item,
                 apply: applySf,
               }),
@@ -740,7 +780,7 @@ export function enumerateUpgradeCandidates(
 
     // 3. Potential Candidates
     if (
-      SLOTS_WITH_POTENTIAL.has(item.slot) &&
+      (item.canPotential ?? caps.canPotential) &&
       item.potentialTier !== 'none' &&
       !isMapae
     ) {
@@ -939,7 +979,7 @@ export function enumerateUpgradeCandidates(
     }
 
     // 4. Bonus Stat (Flame) Candidates
-    if (SLOTS_WITH_FLAME.has(item.slot) && !isMapae) {
+    if ((item.canFlame ?? caps.canFlame) && !isMapae) {
       const flameRuleset =
         state.serverMode === 'quanah' ? quanahRuleset : heroicRuleset;
       const flameType =
@@ -1112,6 +1152,7 @@ export function enumerateUpgradeCandidates(
     for (const item of state.equipped) {
       if (!libaeSlotSet.has(item.slot)) continue;
       if (!item.socketColors || item.socketColors.length === 0) continue;
+      if (!item.socketedJewels) continue;
       const nonLockedColors = item.socketColors.filter(
         (c): c is JewelColor => c !== 'locked',
       );

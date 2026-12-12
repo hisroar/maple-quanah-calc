@@ -106,6 +106,7 @@ export function buildCharacterSnapshotParts(state: CharacterState): SnapshotBuil
   const libaeSlotSkills: LibaeEquipSlotSkills[] = [];
 
   for (const item of state.equipped) {
+    if (item.gearRole === 'drop') continue;
     addIntoStatMap(scaledStat, item.baseStat);
     addIntoStatMap(scaledStat, item.sfStat);
     addIntoStatMap(scaledStat, item.flameStat);
