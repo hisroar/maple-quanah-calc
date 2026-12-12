@@ -9,6 +9,7 @@ import {
   countHeaderStars,
   detectExpiryBanner,
   detectIconBoxJewelSockets,
+  detectPotentialLineTiers,
 } from './channels.ts';
 import {
   parseStatWindowFromLines,
@@ -335,6 +336,7 @@ async function analyzeTooltipRegion(
       height: Math.min(potRect.height, Math.max(14, Math.round(r.width * 0.1))),
     };
     const potTierRes = classifyPotentialTier(frame, potBadgeRect);
+    const potentialLineTiers = detectPotentialLineTiers(frame, potRect);
     const jewelSockets = iconBox
       ? detectIconBoxJewelSockets(frame, iconBox)
       : [];
@@ -383,6 +385,7 @@ async function analyzeTooltipRegion(
       starsConfidence: starRes.confidence,
       potentialTier: potTierRes.tier,
       potentialTierConfidence: potTierRes.confidence,
+      potentialLineTiers,
       jewelSockets,
       hasExpiryBanner: false,
       expiryLines,

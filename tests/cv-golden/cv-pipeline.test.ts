@@ -11,10 +11,12 @@ import {
   analyzeFrame,
   classifyJewelSockets,
   countHeaderStars,
+  detectPotentialLineTiers,
   fillRect,
   generateGoldenStatWindowFrame,
   generateGoldenTooltipFrame,
   matchQuanahSkillName,
+  parsePotentialLines,
   parseStatLineWithChecksum,
   parseTooltipFromLines,
   parseUtcExpiryIso,
@@ -573,4 +575,161 @@ describe('CV & OCR Pipeline Golden Frame Verification (1080p & 1440p)', () => {
     );
     assert.equal(leftRes.stars, 0);
   });
+
+  it('repairs Emblem +3% to +9% via MapleStory tier rules and bullet colors', () => {
+    const withBullets = parseTooltipFromLines({
+      titleLines: ['Gold Knight Emblem', 'Heroic: Untradable', 'Interactive: Untradahle'],
+      slotHintLines: ['Emblem / Power Source', 'Emblem'],
+      bodyLines: [
+        'Required Joh Warrior',
+        'Required Level Lv. 100',
+        'STR +10',
+        'Attack Power +2',
+        "Star Force, Scroll, Bonus Stats Can't Enhance",
+      ],
+      potentialLinesRaw: [
+        'Potential : Legendary',
+        '= Magic ATT +12%',
+        '= Attack Power +3%',
+        '= Attack Power +3%',
+        '® Bonus Potential : None',
+      ],
+      purpleSkillLines: [],
+      stars: 0,
+      starsConfidence: 0.95,
+      potentialTier: 'legendary',
+      potentialTierConfidence: 0.98,
+      potentialLineTiers: ['legendary', 'unique', 'unique'],
+      jewelSockets: [],
+      hasExpiryBanner: false,
+    });
+    assert.equal(withBullets.name.value, 'Gold Knight Emblem');
+    assert.equal(withBullets.slot.value, 'emblem');
+    assert.equal(withBullets.itemLevel.value, 100);
+    assert.deepEqual(
+      withBullets.potentialLines.map((p) => `${p.value.statKind}:${p.value.value}`),
+      ['mattPct:12', 'attPct:9', 'attPct:9'],
+    );
+    assert.equal(withBullets.potentialLines[1]!.value.label, 'Attack Power +9%');
+    assert.equal(withBullets.potentialLines[2]!.value.label, 'Attack Power +9%');
+    assert.ok(withBullets.overallConfidence < 0.95);
+    assert.ok(withBullets.overallConfidence >= 0.75);
+
+    // Without bullet colors, visual similarity (3 <-> 9 cost 0.15 vs 12 cost 0.80) still picks 9%
+    const withoutBullets = parseTooltipFromLines({
+      titleLines: ['Gold Knight Emblem'],
+      slotHintLines: ['Emblem'],
+      bodyLines: ['Required Level Lv. 100'],
+      potentialLinesRaw: [
+        'Potential : Legendary',
+        '= Magic ATT +12%',
+        '= Attack Power +3%',
+        '= Attack Power +3%',
+        '® Bonus Potential : None',
+      ],
+      purpleSkillLines: [],
+      stars: 0,
+      starsConfidence: 0.95,
+      potentialTier: 'legendary',
+      potentialTierConfidence: 0.98,
+      jewelSockets: [],
+      hasExpiryBanner: false,
+    });
+    assert.deepEqual(
+      withoutBullets.potentialLines.map((p) => `${p.value.statKind}:${p.value.value}`),
+      ['mattPct:12', 'attPct:9', 'attPct:9'],
+    );
+  });
+
+  it('cuts off Bonus Potential/Soul lines cleanly, repairs Lv.200 Weapon lines using bullets, and flags ambiguous impossible lines RED', () => {
+    const cleanSoul = parsePotentialLines(
+      [
+        'BO Faental | ng=ndsy',
+        '= Boss Damage +35%',
+        '= STR +10%',
+        '= Attack Power +3%',
+        '® Bon.s Potential : None',
+        'Soul Magnificent Murgoth Soul',
+        'Attack Power +3%',
+      ],
+      200,
+      {
+        potentialTier: 'legendary',
+        itemLevelReliable: true,
+        lineTiers: ['legendary', 'unique', 'unique'],
+      },
+    );
+    assert.deepEqual(
+      cleanSoul.map((p) => `${p.value.statKind}:${p.value.value}`),
+      ['bossDmgPct:35', 'strPct:10', 'attPct:10'],
+    );
+
+    const primeWeapon = parsePotentialLines(
+      [
+        'Potential : Legendary',
+        '= Boss Damage +35%',
+        '= Attack Power +3%',
+        '= STR +10%',
+      ],
+      200,
+      {
+        potentialTier: 'legendary',
+        itemLevelReliable: true,
+        lineTiers: ['legendary', 'legendary', 'unique'],
+      },
+    );
+    assert.deepEqual(
+      primeWeapon.map((p) => `${p.value.statKind}:${p.value.value}`),
+      ['bossDmgPct:35', 'attPct:13', 'strPct:10'],
+    );
+
+    const ambiguousTooltip = parseTooltipFromLines({
+      titleLines: ["Libae's Supercharged Gram"],
+      slotHintLines: ['Weapon', 'Gram'],
+      bodyLines: ['Required Level Lv. 200'],
+      potentialLinesRaw: [
+        'Potential : Legendary',
+        '= Boss Damage +35%',
+        '= STR +50%',
+        '= Attack Power +10%',
+      ],
+      purpleSkillLines: [],
+      stars: 21,
+      starsConfidence: 0.98,
+      potentialTier: 'legendary',
+      potentialTierConfidence: 0.98,
+      jewelSockets: [],
+      hasExpiryBanner: false,
+    });
+    assert.equal(ambiguousTooltip.potentialLines[1]!.confidence, 0.55);
+    assert.ok(ambiguousTooltip.overallConfidence <= 0.68);
+  });
+
+  it('detects per-line potential bullet tiers (L/U/U) via detectPotentialLineTiers', () => {
+    const potFrame: RgbaFrame = {
+      width: 240,
+      height: 110,
+      data: new Uint8ClampedArray(240 * 110 * 4),
+    };
+    fillRect(potFrame, { x: 0, y: 0, width: 240, height: 110 }, [44, 52, 66]);
+    // Header L badge (tall lime-green block)
+    fillRect(potFrame, { x: 6, y: 8, width: 12, height: 12 }, [175, 240, 10]);
+    // Line 1 Legendary green bullet
+    fillRect(potFrame, { x: 10, y: 32, width: 5, height: 5 }, [165, 235, 20]);
+    // Line 2 Unique gold bullet
+    fillRect(potFrame, { x: 10, y: 50, width: 5, height: 5 }, [245, 195, 25]);
+    // Line 3 Unique gold bullet
+    fillRect(potFrame, { x: 10, y: 68, width: 5, height: 5 }, [245, 195, 25]);
+    // Bonus Potential gray square below wide gap
+    fillRect(potFrame, { x: 6, y: 92, width: 10, height: 10 }, [120, 128, 138]);
+
+    const tiers = detectPotentialLineTiers(potFrame, {
+      x: 2,
+      y: 2,
+      width: 230,
+      height: 104,
+    });
+    assert.deepEqual(tiers, ['legendary', 'unique', 'unique']);
+  });
 });
+

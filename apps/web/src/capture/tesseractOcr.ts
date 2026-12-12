@@ -54,6 +54,7 @@ async function getOrCreateOcrWorker(): Promise<TesseractWorker> {
 export function preprocessCropToCanvas(
   frame: RgbaFrame,
   rect: Rect,
+  hint?: OcrHint,
 ): HTMLCanvasElement | null {
   const rx = Math.max(0, Math.floor(rect.x));
   const ry = Math.max(0, Math.floor(rect.y));
@@ -86,7 +87,7 @@ export function preprocessCropToCanvas(
   }
   srcCtx.putImageData(cropImg, 0, 0);
 
-  const scale = frame.width >= 1400 ? 3 : 4;
+  const scale = hint === 'potential' ? 4 : frame.width >= 1400 ? 3 : 4;
   const uw = rw * scale;
   const uh = rh * scale;
 
@@ -103,55 +104,102 @@ export function preprocessCropToCanvas(
   const upImg = upCtx.getImageData(0, 0, uw, uh);
   const p = upImg.data;
   const n = uw * uh;
-  const invLums = new Uint8Array(n);
-  const hist = new Uint32Array(256);
+  const rawLums = new Uint8Array(n);
+  const lumHist = new Uint32Array(256);
 
   for (let i = 0; i < n; i++) {
     const off = i * 4;
     const lum = Math.round(
       p[off]! * 0.299 + p[off + 1]! * 0.587 + p[off + 2]! * 0.114,
     );
-    const inv = Math.max(0, Math.min(255, 255 - lum));
-    invLums[i] = inv;
-    hist[inv]++;
+    rawLums[i] = lum;
+    lumHist[lum]++;
   }
 
-  // Gentle 1% autocontrast to sharpen dark ink on bright inverted UI background
-  const loTarget = Math.floor(n * 0.01);
-  const hiTarget = Math.floor(n * 0.99);
-  let lo = 0;
-  let hi = 255;
-  let acc = 0;
+  let medianLum = 0;
+  let medAcc = 0;
+  const medTarget = Math.floor(n * 0.5);
   for (let v = 0; v < 256; v++) {
-    acc += hist[v]!;
-    if (acc >= loTarget) {
-      lo = v;
+    medAcc += lumHist[v]!;
+    if (medAcc >= medTarget) {
+      medianLum = v;
       break;
     }
   }
-  acc = n;
-  for (let v = 255; v >= 0; v--) {
-    acc -= hist[v]!;
-    if (acc <= hiTarget) {
-      hi = v;
-      break;
-    }
-  }
-  const span = Math.max(1, hi - lo);
 
   // Estimate 80th-percentile background brightness for seamless margin padding
   const stretchedHist = new Uint32Array(256);
-  for (let i = 0; i < n; i++) {
-    const norm = Math.max(
-      0,
-      Math.min(255, Math.round(((invLums[i]! - lo) * 255) / span)),
-    );
-    const off = i * 4;
-    p[off] = norm;
-    p[off + 1] = norm;
-    p[off + 2] = norm;
-    p[off + 3] = 255;
-    stretchedHist[norm]++;
+
+  if (medianLum < 120) {
+    // Dark-slate MapleStory UI: anchor background at p35, preserve thin 1px antialiased curves with gamma 0.72
+    const bgTarget = Math.floor(n * 0.35);
+    const fgTarget = Math.floor(n * 0.99);
+    let bgLum = 0;
+    let fgLum = 255;
+    let acc = 0;
+    for (let v = 0; v < 256; v++) {
+      acc += lumHist[v]!;
+      if (acc >= bgTarget) {
+        bgLum = v;
+        break;
+      }
+    }
+    acc = 0;
+    for (let v = 0; v < 256; v++) {
+      acc += lumHist[v]!;
+      if (acc >= fgTarget) {
+        fgLum = v;
+        break;
+      }
+    }
+    const span = Math.max(1, fgLum - bgLum);
+    for (let i = 0; i < n; i++) {
+      const t = Math.max(0, Math.min(1, (rawLums[i]! - bgLum) / span));
+      const ink = Math.pow(t, 0.72);
+      const norm = Math.max(0, Math.min(255, Math.round((1 - ink) * 255)));
+      const off = i * 4;
+      p[off] = norm;
+      p[off + 1] = norm;
+      p[off + 2] = norm;
+      p[off + 3] = 255;
+      stretchedHist[norm]++;
+    }
+  } else {
+    const invHist = new Uint32Array(256);
+    for (let v = 0; v < 256; v++) {
+      invHist[255 - v] = lumHist[v]!;
+    }
+    const loTarget = Math.floor(n * 0.01);
+    const hiTarget = Math.floor(n * 0.99);
+    let lo = 0;
+    let hi = 255;
+    let acc = 0;
+    for (let v = 0; v < 256; v++) {
+      acc += invHist[v]!;
+      if (acc >= loTarget) {
+        lo = v;
+        break;
+      }
+    }
+    acc = n;
+    for (let v = 255; v >= 0; v--) {
+      acc -= invHist[v]!;
+      if (acc <= hiTarget) {
+        hi = v;
+        break;
+      }
+    }
+    const span = Math.max(1, hi - lo);
+    for (let i = 0; i < n; i++) {
+      const inv = 255 - rawLums[i]!;
+      const norm = Math.max(0, Math.min(255, Math.round(((inv - lo) * 255) / span)));
+      const off = i * 4;
+      p[off] = norm;
+      p[off + 1] = norm;
+      p[off + 2] = norm;
+      p[off + 3] = 255;
+      stretchedHist[norm]++;
+    }
   }
   upCtx.putImageData(upImg, 0, 0);
 
@@ -184,7 +232,7 @@ export function ocrFrameRegion(
   hint: OcrHint,
 ): Promise<readonly string[]> {
   const job = async (): Promise<readonly string[]> => {
-    const canvas = preprocessCropToCanvas(frame, rect);
+    const canvas = preprocessCropToCanvas(frame, rect, hint);
     if (!canvas) return [];
 
     const worker = await getOrCreateOcrWorker();

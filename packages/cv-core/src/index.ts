@@ -10,6 +10,7 @@ export {
   rgbToHsv,
   countHeaderStars,
   classifyPotentialTier,
+  detectPotentialLineTiers,
   classifyJewelSockets,
   detectIconBoxJewelSockets,
   detectExpiryBanner,
@@ -37,5 +38,6 @@ export {
   parseTooltipFromLines,
   parseStatWindowFromLines,
   type StatLineChecksumResult,
+  type ParsePotentialOptions,
 } from './parser.ts';
 export { analyzeFrame, type AnalyzeFrameOptions } from './pipeline.ts';

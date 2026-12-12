@@ -3,6 +3,7 @@ import {
   QUANAH_EQUIP_SKILLS,
   QUANAH_LIBAE_SKILL_SLOTS,
   type EquipSlot,
+  type PotentialStatKind,
   type PotentialTier,
   type QuanahEquipSkillId,
 } from '@maple-opt/rate-data';
@@ -422,27 +423,183 @@ export function parseStatLineWithChecksum(
   };
 }
 
+export interface ParsePotentialOptions {
+  readonly potentialTier?: PotentialTier | 'none';
+  readonly itemLevelReliable?: boolean;
+  readonly lineTiers?: readonly PotentialTier[];
+}
+
+function getAllowedTiersForPotTier(
+  tier: PotentialTier | 'none' | undefined,
+): readonly PotentialTier[] {
+  if (tier === 'legendary') return ['legendary', 'unique'];
+  if (tier === 'unique') return ['unique', 'epic'];
+  if (tier === 'epic') return ['epic', 'rare'];
+  if (tier === 'rare') return ['rare'];
+  return [];
+}
+
+function getAllowedValuesForTier(
+  statKind: PotentialStatKind,
+  tier: PotentialTier,
+  highLv: boolean,
+): readonly number[] {
+  switch (statKind) {
+    case 'strPct':
+    case 'dexPct':
+    case 'intPct':
+    case 'lukPct':
+    case 'hpPct':
+    case 'attPct':
+    case 'mattPct':
+    case 'dmgPct':
+      if (tier === 'legendary') return [highLv ? 13 : 12];
+      if (tier === 'unique') return [highLv ? 10 : 9];
+      if (tier === 'epic') return [highLv ? 7 : 6];
+      return [highLv ? 4 : 3];
+    case 'allStatPct':
+      if (tier === 'legendary') return [highLv ? 10 : 9];
+      if (tier === 'unique') return [highLv ? 7 : 6];
+      if (tier === 'epic') return [highLv ? 4 : 3];
+      return [highLv ? 2 : 1];
+    case 'bossDmgPct':
+      if (tier === 'legendary') return [40, 35, 30];
+      if (tier === 'unique') return [30, 20];
+      return [];
+    case 'iedPct':
+      if (tier === 'legendary') return [40, 35];
+      if (tier === 'unique') return [30];
+      return [15];
+    case 'critDmgPct':
+      return tier === 'legendary' ? [8] : [];
+    case 'mesoPct':
+    case 'dropPct':
+      return tier === 'legendary' ? [20] : [];
+    case 'critRatePct':
+      if (tier === 'legendary') return [12];
+      if (tier === 'unique') return [9];
+      if (tier === 'epic') return [8];
+      return [4];
+    case 'cdrSec':
+      return tier === 'legendary' ? [2, 1] : [];
+    default:
+      return [];
+  }
+}
+
+const DIGIT_CONFUSION_COSTS: Readonly<Record<string, number>> = {
+  '3:9': 0.15,
+  '8:9': 0.2,
+  '3:8': 0.2,
+  '0:8': 0.2,
+  '6:8': 0.2,
+  '1:7': 0.2,
+  '0:6': 0.25,
+  '3:5': 0.25,
+  '5:6': 0.25,
+  '0:9': 0.3,
+  '5:8': 0.3,
+  '2:7': 0.35,
+  '2:3': 0.35,
+  '5:9': 0.35,
+  '6:9': 0.35,
+  '1:4': 0.35,
+};
+
+function digitConfusionCost(a: string, b: string): number {
+  if (a === b) return 0;
+  const key = a < b ? `${a}:${b}` : `${b}:${a}`;
+  return DIGIT_CONFUSION_COSTS[key] ?? 0.9;
+}
+
+function ocrNumberDistance(observed: number, candidate: number): number {
+  if (observed === candidate) return 0;
+  const obsStr = String(observed);
+  const candStr = String(candidate);
+  if (obsStr.length === candStr.length) {
+    let cost = 0;
+    for (let i = 0; i < obsStr.length; i++) {
+      cost += digitConfusionCost(obsStr[i]!, candStr[i]!);
+    }
+    return cost;
+  }
+  if (obsStr.length === 1 && candStr.length === 2 && candStr[0] === '1') {
+    return 0.45 + digitConfusionCost(obsStr[0]!, candStr[1]!);
+  }
+  return 1.2 + Math.abs(observed - candidate) * 0.05;
+}
+
+function replaceStatValueInLabel(
+  entry: PotentialLineEntry,
+  repairedValue: number,
+): string | undefined {
+  if (!entry.label) return undefined;
+  if (entry.statKind === 'cdrSec') {
+    return entry.label.replace(
+      new RegExp(`(-\\s*)${entry.value}(\\s*s)`, 'i'),
+      `$1${repairedValue}$2`,
+    );
+  }
+  return entry.label.replace(
+    new RegExp(`(\\+?\\s*)${entry.value}(%)`),
+    `$1${repairedValue}$2`,
+  );
+}
+
+const PCT_STAT_KINDS: ReadonlySet<PotentialStatKind> = new Set([
+  'strPct',
+  'dexPct',
+  'intPct',
+  'lukPct',
+  'hpPct',
+  'attPct',
+  'mattPct',
+  'dmgPct',
+]);
+
 export function parsePotentialLines(
   rawLines: readonly string[],
   itemLevel: number,
+  options: ParsePotentialOptions = {},
 ): readonly ConfidenceField<PotentialLineEntry>[] {
-  const results: ConfidenceField<PotentialLineEntry>[] = [];
-  const highLv = itemLevel >= 160;
-  const maxMainPct = highLv ? 13 : 12;
+  const rawParsed: Array<{ rawLineIdx: number; entry: PotentialLineEntry }> = [];
+  const highLvDefault = itemLevel >= 160;
+  const maxMainPct = highLvDefault ? 13 : 12;
+  let rawPotLineIdx = 0;
 
   for (const raw of rawLines) {
     const trimmed = raw.trim();
-    // Strip yellow/green bullet prefix OCR artifacts (=, @, ®, •, *, etc.) first
-    const line = trimmed.replace(/^[*•·▪\-=o©®@+~"'`]+\s*/i, '').trim();
-    if (/^(?:Bonus\s*Potential|Soul\s*:|Grants\s+)/i.test(line)) {
+    // Strip yellow/green bullet prefix OCR artifacts (=, @, ®, •, *, «, », etc.) first
+    const line = trimmed.replace(/^[*•·▪\-=o©®@+~"'`«»]+\s*/i, '').trim();
+    if (
+      /\bBonus\s*Pot|\bBon\.?s\s*Pot|\bSoul\b|\bMagnificent\b|\bMurgoth\b|\bGrants\s+\[/i.test(
+        line,
+      ) ||
+      /\bBonus\s*Pot|\bBon\.?s\s*Pot|\bSoul\b|\bMagnificent\b|\bMurgoth\b|\bGrants\s+\[/i.test(
+        trimmed,
+      )
+    ) {
       break;
     }
     if (
       !line ||
       /^\[(?:Hologram|Murgoth|Magnificent)\b/i.test(line) ||
-      /^Potential\b/i.test(line)
+      /^Potential\b/i.test(line) ||
+      (/(?:Legendary|Lependary|Lepzndary|Lagen|Unique|Epic|Rare|Foetal|Faental|Poten|Fokental|ng=nd)/i.test(
+        line,
+      ) &&
+        !/\d+\s*%/.test(line))
     ) {
       continue;
+    }
+
+    const hasBullet = /^[*•·▪\-=o©®@+~"'`«»]/.test(trimmed);
+    const isContinuation = !hasBullet && /^[a-z]/.test(trimmed);
+    if (isContinuation) {
+      continue;
+    }
+    if (rawPotLineIdx >= 3) {
+      break;
     }
 
     let entry: PotentialLineEntry | null = null;
@@ -498,6 +655,45 @@ export function parsePotentialLines(
     }
 
     if (entry) {
+      rawParsed.push({ rawLineIdx: rawPotLineIdx++, entry });
+      if (rawParsed.length >= 3) {
+        break;
+      }
+    } else if (rawParsed.length > 0 || /\d|%/.test(line)) {
+      rawPotLineIdx++;
+    }
+  }
+
+  const allowedTiers = getAllowedTiersForPotTier(options.potentialTier);
+  const enableTierValidation =
+    allowedTiers.length > 0 && (itemLevel >= 71 || options.itemLevelReliable === false);
+
+  let activeBrackets: readonly boolean[] = [highLvDefault];
+  if (enableTierValidation && options.itemLevelReliable === false) {
+    let hasLowEvidence = false;
+    let hasHighEvidence = false;
+    for (const item of rawParsed) {
+      if (!PCT_STAT_KINDS.has(item.entry.statKind)) continue;
+      const v = item.entry.value;
+      const inLow = allowedTiers.some((t) =>
+        getAllowedValuesForTier(item.entry.statKind, t, false).includes(v),
+      );
+      const inHigh = allowedTiers.some((t) =>
+        getAllowedValuesForTier(item.entry.statKind, t, true).includes(v),
+      );
+      if (inLow && !inHigh) hasLowEvidence = true;
+      if (inHigh && !inLow) hasHighEvidence = true;
+    }
+    if (hasLowEvidence && !hasHighEvidence) activeBrackets = [false];
+    else if (hasHighEvidence && !hasLowEvidence) activeBrackets = [true];
+    else activeBrackets = [false, true];
+  }
+
+  const hasExactLineTiers = options.lineTiers && options.lineTiers.length === 3;
+  const results: ConfidenceField<PotentialLineEntry>[] = [];
+
+  for (const { rawLineIdx, entry } of rawParsed) {
+    if (!enableTierValidation) {
       const plausible =
         entry.statKind === 'critDmgPct'
           ? entry.value === 8
@@ -513,6 +709,86 @@ export function parsePotentialLines(
               : true;
 
       results.push(makeConfidenceField(entry, plausible ? 0.97 : 0.72));
+      continue;
+    }
+
+    const itemAllowedSet = new Set<number>();
+    for (const tier of allowedTiers) {
+      for (const highLv of activeBrackets) {
+        for (const v of getAllowedValuesForTier(entry.statKind, tier, highLv)) {
+          itemAllowedSet.add(v);
+        }
+      }
+    }
+    const itemAllowed = [...itemAllowedSet];
+
+    const bulletTier = hasExactLineTiers ? options.lineTiers![rawLineIdx] : undefined;
+    const lineAllowedSet = new Set<number>();
+    if (bulletTier && allowedTiers.includes(bulletTier)) {
+      for (const highLv of activeBrackets) {
+        for (const v of getAllowedValuesForTier(entry.statKind, bulletTier, highLv)) {
+          lineAllowedSet.add(v);
+        }
+      }
+    }
+    const lineAllowed = [...lineAllowedSet];
+
+    if (itemAllowed.length === 0) {
+      results.push(makeConfidenceField(entry, 0.97));
+      continue;
+    }
+
+    if (itemAllowed.includes(entry.value)) {
+      const lineMismatch =
+        hasExactLineTiers &&
+        lineAllowed.length > 0 &&
+        !lineAllowed.includes(entry.value);
+      results.push(makeConfidenceField(entry, lineMismatch ? 0.85 : 0.97));
+      continue;
+    }
+
+    // Observed value is impossible for this tier/level -> auto-repair when unambiguous
+    const candidates = lineAllowed.length > 0 ? lineAllowed : itemAllowed;
+    const scored = candidates
+      .map((val) => ({ val, cost: ocrNumberDistance(entry.value, val) }))
+      .sort((a, b) => a.cost - b.cost);
+    const best = scored[0]!;
+    const second = scored[1];
+
+    if (candidates.length === 1) {
+      const repairedEntry: PotentialLineEntry = {
+        ...entry,
+        value: best.val,
+        label: replaceStatValueInLabel(entry, best.val),
+      };
+      results.push(
+        makeConfidenceField(
+          repairedEntry,
+          0.88,
+          `OCR read +${entry.value}; repaired to +${best.val} from tier rules`,
+        ),
+      );
+    } else if (best.cost <= 0.5 && (!second || second.cost - best.cost >= 0.25)) {
+      const repairedEntry: PotentialLineEntry = {
+        ...entry,
+        value: best.val,
+        label: replaceStatValueInLabel(entry, best.val),
+      };
+      results.push(
+        makeConfidenceField(
+          repairedEntry,
+          0.86,
+          `OCR read +${entry.value}; repaired to +${best.val} by visual similarity`,
+        ),
+      );
+    } else {
+      results.push(
+        makeConfidenceField(
+          entry,
+          0.55,
+          `Impossible value +${entry.value} for ${options.potentialTier} tier`,
+        ),
+      );
     }
   }
 
@@ -722,6 +998,7 @@ export function parseTooltipFromLines(params: {
   readonly starsConfidence: number;
   readonly potentialTier: PotentialTier | 'none';
   readonly potentialTierConfidence: number;
+  readonly potentialLineTiers?: readonly PotentialTier[];
   readonly jewelSockets: readonly JewelSocketRead[];
   readonly hasExpiryBanner: boolean;
   readonly expiryLines?: readonly string[];
@@ -792,7 +1069,11 @@ export function parseTooltipFromLines(params: {
     }
   }
 
-  const potentialLines = parsePotentialLines(params.potentialLinesRaw, itemLevel);
+  const potentialLines = parsePotentialLines(params.potentialLinesRaw, itemLevel, {
+    potentialTier: resolvedPotTier,
+    itemLevelReliable: lvConf >= 0.95,
+    lineTiers: params.potentialLineTiers,
+  });
 
   const starCantEnhance = params.bodyLines.some((l) =>
     /Star\s*Force.*Can'?t\s*Enhance/i.test(l),
@@ -861,15 +1142,25 @@ export function parseTooltipFromLines(params: {
     }
   }
 
+  const minPotConf =
+    potentialLines.length > 0
+      ? Math.min(...potentialLines.map((p) => p.confidence))
+      : 0.97;
   const scores = [
     resolvedStarsConf,
     lvConf,
     resolvedPotTierConf,
+    minPotConf,
     checksumFailures > 0 ? 0.55 : checksumRepairs > 0 ? 0.9 : 0.98,
     slot === 'unknown' ? 0.65 : 0.97,
   ];
+  const avgConfidence = scores.reduce((a, b) => a + b, 0) / scores.length;
   const overallConfidence =
-    scores.reduce((a, b) => a + b, 0) / scores.length;
+    minPotConf <= 0.6
+      ? Math.min(avgConfidence, 0.68)
+      : minPotConf < 0.95
+        ? Math.min(avgConfidence, 0.92)
+        : avgConfidence;
 
   return {
     name: makeConfidenceField(title, title === 'Unknown Equipment' ? 0.45 : 0.96),

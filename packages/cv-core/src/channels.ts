@@ -358,10 +358,10 @@ export function classifyPotentialTier(
       const hsv = rgbToHsv(r, g, b);
       if (hsv.s < 0.35 || hsv.v < 0.35) continue;
 
-      if (hsv.h >= 78 && hsv.h <= 158) greenCount++;
-      else if (hsv.h >= 30 && hsv.h <= 62) goldCount++;
-      else if (hsv.h >= 260 && hsv.h <= 325) purpleCount++;
-      else if (hsv.h >= 190 && hsv.h <= 245) blueCount++;
+      if (hsv.h >= 66 && hsv.h <= 158) greenCount++;
+      else if (hsv.h >= 28 && hsv.h < 66) goldCount++;
+      else if (hsv.h >= 258 && hsv.h <= 328) purpleCount++;
+      else if (hsv.h >= 190 && hsv.h <= 248) blueCount++;
     }
   }
 
@@ -383,6 +383,108 @@ export function classifyPotentialTier(
     tier: top.tier,
     confidence: Math.min(0.99, 0.65 + margin * 0.34),
   };
+}
+
+interface BulletCluster {
+  y0: number;
+  y1: number;
+  g: number;
+  yld: number;
+  pu: number;
+  bl: number;
+}
+
+export function detectPotentialLineTiers(
+  frame: RgbaFrame,
+  potRect: Rect,
+): readonly PotentialTier[] {
+  const rx = Math.max(0, Math.floor(potRect.x));
+  const ry = Math.max(0, Math.floor(potRect.y));
+  const rw = Math.min(frame.width - rx, Math.floor(potRect.width));
+  const rh = Math.min(frame.height - ry, Math.floor(potRect.height));
+  if (rw <= 4 || rh <= 8) {
+    return [];
+  }
+
+  const stripW = Math.min(rw, Math.max(10, Math.round(rw * 0.085)));
+  const minRowPx = Math.max(2, Math.round(rw * 0.011));
+  const data = frame.data;
+
+  const clusters: BulletCluster[] = [];
+  let cur: BulletCluster | null = null;
+
+  for (let y = ry; y < ry + rh; y++) {
+    const rowOff = y * frame.width;
+    let g = 0;
+    let yld = 0;
+    let pu = 0;
+    let bl = 0;
+
+    for (let x = rx; x < rx + stripW; x++) {
+      const idx = (rowOff + x) * 4;
+      const r = data[idx]!;
+      const gr = data[idx + 1]!;
+      const b = data[idx + 2]!;
+      if (Math.max(r, gr, b) < 85) continue;
+      const hsv = rgbToHsv(r, gr, b);
+      if (hsv.s < 0.35 || hsv.v < 0.35) continue;
+
+      if (hsv.h >= 66 && hsv.h <= 158) g++;
+      else if (hsv.h >= 28 && hsv.h < 66) yld++;
+      else if (hsv.h >= 258 && hsv.h <= 328) pu++;
+      else if (hsv.h >= 190 && hsv.h <= 248) bl++;
+    }
+
+    const tot = g + yld + pu + bl;
+    if (tot >= minRowPx) {
+      if (!cur || y - cur.y1 > 2) {
+        cur = { y0: y, y1: y, g, yld, pu, bl };
+        clusters.push(cur);
+      } else {
+        cur.y1 = y;
+        cur.g += g;
+        cur.yld += yld;
+        cur.pu += pu;
+        cur.bl += bl;
+      }
+    }
+  }
+
+  const minHeaderH = Math.max(4, Math.round(rw * 0.028));
+  const headerIdx = clusters.findIndex((c) => c.y1 - c.y0 + 1 >= minHeaderH);
+  if (headerIdx < 0) {
+    return [];
+  }
+
+  const header = clusters[headerIdx]!;
+  const headerH = header.y1 - header.y0 + 1;
+  const maxBulletH = Math.max(4, Math.round(headerH * 0.85));
+  const maxGap = Math.max(24, Math.round(rw * 0.22));
+
+  const lineTiers: PotentialTier[] = [];
+  let prev = header;
+
+  for (let i = headerIdx + 1; i < clusters.length && lineTiers.length < 3; i++) {
+    const c = clusters[i]!;
+    if (c.y0 - prev.y1 > maxGap) {
+      break;
+    }
+    const h = c.y1 - c.y0 + 1;
+    if (h <= maxBulletH) {
+      const tier: PotentialTier =
+        c.g >= c.yld && c.g >= c.pu && c.g >= c.bl
+          ? 'legendary'
+          : c.yld >= c.pu && c.yld >= c.bl
+            ? 'unique'
+            : c.pu >= c.bl
+              ? 'epic'
+              : 'rare';
+      lineTiers.push(tier);
+      prev = c;
+    }
+  }
+
+  return lineTiers;
 }
 
 export function classifyJewelSockets(

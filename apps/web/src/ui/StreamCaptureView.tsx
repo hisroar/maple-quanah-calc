@@ -9,7 +9,11 @@ import type {
   ParsedStatWindow,
   ParsedTooltipItem,
 } from '@maple-opt/cv-core';
-import type { CharacterState, EquipmentItem } from '@maple-opt/optimizer';
+import type {
+  CharacterState,
+  EquipmentItem,
+  PotentialLineEntry,
+} from '@maple-opt/optimizer';
 import { playCaptureChime } from '../capture/audio.ts';
 import {
   CaptureController,
@@ -31,6 +35,8 @@ interface ReviewItem {
   readonly stars: number;
   readonly itemLevel: number;
   readonly potentialTier: PotentialTier | 'none';
+  readonly potentialLines?: readonly PotentialLineEntry[];
+  readonly applied?: boolean;
   readonly confidence: number;
   readonly level: 'green' | 'amber' | 'red';
   readonly expiresAtIso?: string;
@@ -41,6 +47,178 @@ interface ReviewItem {
 const LIBAE_SLOT_SET = new Set<string>(QUANAH_LIBAE_SKILL_SLOTS);
 function isLibaeSlot(slot: EquipSlot | 'unknown'): boolean {
   return LIBAE_SLOT_SET.has(slot);
+}
+
+const REVIEW_QUEUE_SAFETY_CAP = 200;
+
+function normalizeQueueName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+function boundedEditDistance(a: string, b: string): number {
+  if (a === b) return 0;
+  const la = a.length;
+  const lb = b.length;
+  if (Math.abs(la - lb) > 4) return Math.abs(la - lb);
+  let prev = Array.from({ length: lb + 1 }, (_, j) => j);
+  for (let i = 1; i <= la; i++) {
+    const curr = [i];
+    for (let j = 1; j <= lb; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost);
+    }
+    prev = curr;
+  }
+  return prev[lb]!;
+}
+
+function serializePotentialLines(pots?: readonly PotentialLineEntry[]): string {
+  return (pots ?? []).map((p) => `${p.statKind}:${p.value}`).join('|');
+}
+
+function isSameQueuedItem(existing: ReviewItem, next: ReviewItem): boolean {
+  if (
+    existing.kind !== 'tooltip' ||
+    next.kind !== 'tooltip' ||
+    existing.slot !== next.slot ||
+    next.slot === 'unknown'
+  ) {
+    return false;
+  }
+  const normExisting = normalizeQueueName(existing.name);
+  const normNext = normalizeQueueName(next.name);
+  if (!normExisting || !normNext) return false;
+  if (
+    normExisting === 'unknownequipment' ||
+    normNext === 'unknownequipment'
+  ) {
+    return normExisting === normNext;
+  }
+  if (next.slot === 'ring' || next.slot === 'pendant') {
+    const existingPots = serializePotentialLines(existing.potentialLines);
+    const nextPots = serializePotentialLines(next.potentialLines);
+    return (
+      normExisting === normNext &&
+      existing.stars === next.stars &&
+      (existingPots === nextPots || !existingPots || !nextPots)
+    );
+  }
+  return normExisting === normNext || boundedEditDistance(normExisting, normNext) <= 3;
+}
+
+const STAT_KIND_LABELS: Readonly<Record<string, string>> = {
+  attPct: 'Attack Power',
+  mattPct: 'Magic ATT',
+  bossDmgPct: 'Boss Damage',
+  dmgPct: 'Damage',
+  iedPct: 'IED',
+  critDmgPct: 'Critical Damage',
+  critRatePct: 'Critical Rate',
+  allStatPct: 'All Stats',
+  strPct: 'STR',
+  dexPct: 'DEX',
+  intPct: 'INT',
+  lukPct: 'LUK',
+  hpPct: 'Max HP',
+  mpPct: 'Max MP',
+  mesoPct: 'Mesos Obtained',
+  dropPct: 'Item Drop Rate',
+  cdrSec: 'Skill Cooldown',
+};
+
+function formatPotentialPrefix(entry: PotentialLineEntry): string {
+  const baseName = STAT_KIND_LABELS[entry.statKind] ?? entry.statKind;
+  return entry.statKind === 'cdrSec' ? `${baseName} -` : `${baseName} +`;
+}
+
+function formatPotentialLabel(entry: PotentialLineEntry, val: number): string {
+  const suffix = entry.statKind === 'cdrSec' ? 's' : '%';
+  return `${formatPotentialPrefix(entry)}${val}${suffix}`;
+}
+
+function applyReviewItemToCharacter(
+  state: CharacterState,
+  rev: ReviewItem,
+  uniqueSuffix: string,
+): CharacterState | null {
+  if (rev.kind === 'stat_window' && rev.statWindow) {
+    return {
+      ...state,
+      level: rev.statWindow.level?.value ?? state.level,
+      observedStats: {
+        ...state.observedStats,
+        ...rev.statWindow.observed,
+      },
+    };
+  }
+
+  if (rev.tooltip && rev.slot !== 'unknown') {
+    const tt = rev.tooltip;
+    const allowLibaeExtras = isLibaeSlot(rev.slot);
+    const multiSlotCap = rev.slot === 'ring' ? 4 : rev.slot === 'pendant' ? 2 : 1;
+    const sameSlotItems = state.equipped.filter((eq) => eq.slot === rev.slot);
+    const matchedByName = sameSlotItems.find(
+      (eq) => eq.name.toLowerCase() === rev.name.trim().toLowerCase(),
+    );
+    const existing =
+      multiSlotCap > 1
+        ? matchedByName ??
+          (sameSlotItems.length >= multiSlotCap ? sameSlotItems[0] : undefined)
+        : sameSlotItems[0];
+
+    const resolvedPots =
+      rev.potentialLines && rev.potentialLines.length > 0
+        ? rev.potentialLines
+        : tt.potentialLines.length > 0
+          ? tt.potentialLines.map((p) => p.value)
+          : existing?.potentialLines ?? [];
+
+    const nextEquip: EquipmentItem = {
+      id: existing?.id ?? `scan-${rev.slot}-${Date.now()}-${uniqueSuffix}`,
+      name: rev.name,
+      slot: rev.slot,
+      itemLevel: rev.itemLevel,
+      stars: rev.stars,
+      baseStat: Object.keys(tt.baseStat).length > 0 ? tt.baseStat : existing?.baseStat ?? {},
+      sfStat: Object.keys(tt.sfStat).length > 0 ? tt.sfStat : existing?.sfStat ?? {},
+      flameStat: Object.keys(tt.flameStat).length > 0 ? tt.flameStat : existing?.flameStat ?? {},
+      flameAllStatPct: tt.flameAllStatPct ?? existing?.flameAllStatPct,
+      baseAttack: tt.baseAttack > 0 ? tt.baseAttack : existing?.baseAttack ?? 0,
+      sfAttack: tt.sfAttack > 0 ? tt.sfAttack : existing?.sfAttack ?? 0,
+      flameAttack: tt.flameAttack > 0 ? tt.flameAttack : existing?.flameAttack ?? 0,
+      baseWeaponAttack: existing?.baseWeaponAttack,
+      isFlameAdvantaged: existing?.isFlameAdvantaged ?? true,
+      potentialTier: rev.potentialTier,
+      potentialLines: resolvedPots,
+      ownedSpares: existing?.ownedSpares ?? 0,
+      isLibae: /libae/i.test(rev.name) || existing?.isLibae,
+      isHologram: tt.isTemporary.value || existing?.isHologram,
+      expiresAtIso: tt.isTemporary.value
+        ? (rev.expiresAtIso ?? existing?.expiresAtIso)
+        : undefined,
+      isMapaeBadge: /mapae/i.test(rev.name) || existing?.isMapaeBadge,
+      equipSkills: allowLibaeExtras
+        ? tt.equipSkills.length > 0
+          ? tt.equipSkills.map((s) => s.value)
+          : existing?.equipSkills
+        : undefined,
+      socketColors: allowLibaeExtras
+        ? tt.jewelSockets.length > 0
+          ? tt.jewelSockets.map((s) => s.color)
+          : existing?.socketColors
+        : undefined,
+      socketedJewels: allowLibaeExtras ? existing?.socketedJewels : undefined,
+      spareCategory: existing?.spareCategory,
+    };
+
+    const replaced = existing
+      ? state.equipped.map((eq) => (eq.id === existing.id ? nextEquip : eq))
+      : [...state.equipped, nextEquip];
+
+    return { ...state, equipped: replaced };
+  }
+
+  return null;
 }
 
 const CHECKLIST_SLOTS: readonly EquipSlot[] = [
@@ -229,11 +407,17 @@ export function StreamCaptureView({
               stars: 0,
               itemLevel: sw.level?.value ?? charState.level,
               potentialTier: 'none',
+              applied: false,
               confidence: sw.overallConfidence,
               level,
               statWindow: sw,
             };
-            setReviewQueue((prev) => [entry, ...prev].slice(0, 12));
+            setReviewQueue((prev) =>
+              [entry, ...prev.filter((item) => item.kind !== 'stat_window')].slice(
+                0,
+                REVIEW_QUEUE_SAFETY_CAP,
+              ),
+            );
             setCapturedSlots((prev) => new Set([...prev, 'stat_window']));
           }
           statusNotes.push(
@@ -265,12 +449,33 @@ export function StreamCaptureView({
               stars: tt.stars.value,
               itemLevel: tt.itemLevel.value,
               potentialTier: tt.potentialTier.value,
+              potentialLines: tt.potentialLines.map((p) => ({ ...p.value })),
+              applied: false,
               confidence: tt.overallConfidence,
               level,
               expiresAtIso: tt.expiresAtIso,
               tooltip: tt,
             };
-            setReviewQueue((prev) => [entry, ...prev].slice(0, 12));
+            setReviewQueue((prev) => {
+              const match = prev.find((item) => isSameQueuedItem(item, entry));
+              if (match) {
+                const sameValues =
+                  match.name === entry.name &&
+                  match.stars === entry.stars &&
+                  match.potentialTier === entry.potentialTier &&
+                  serializePotentialLines(match.potentialLines) ===
+                    serializePotentialLines(entry.potentialLines);
+                const updated: ReviewItem = {
+                  ...entry,
+                  applied: sameValues ? match.applied : false,
+                };
+                return [updated, ...prev.filter((item) => item.id !== match.id)].slice(
+                  0,
+                  REVIEW_QUEUE_SAFETY_CAP,
+                );
+              }
+              return [entry, ...prev].slice(0, REVIEW_QUEUE_SAFETY_CAP);
+            });
             if (tt.slot.value !== 'unknown') {
               setCapturedSlots((prev) => new Set([...prev, tt.slot.value]));
             }
@@ -367,86 +572,73 @@ export function StreamCaptureView({
 
   const updateReviewField = (id: string, patch: Partial<ReviewItem>) => {
     setReviewQueue((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, ...patch } : item)),
+      prev.map((item) =>
+        item.id === id
+          ? {
+              ...item,
+              ...patch,
+              applied: 'applied' in patch ? patch.applied : false,
+            }
+          : item,
+      ),
+    );
+  };
+
+  const updatePotentialLineValue = (
+    id: string,
+    lineIdx: number,
+    nextVal: number,
+  ) => {
+    setReviewQueue((prev) =>
+      prev.map((item) => {
+        if (item.id !== id || !item.potentialLines) return item;
+        const nextPots = item.potentialLines.map((p, idx) =>
+          idx === lineIdx
+            ? { ...p, value: nextVal, label: formatPotentialLabel(p, nextVal) }
+            : p,
+        );
+        return { ...item, potentialLines: nextPots, applied: false };
+      }),
     );
   };
 
   const handleUpsertToCharacter = (rev: ReviewItem) => {
-    if (rev.kind === 'stat_window' && rev.statWindow) {
-      onUpdateChar({
-        ...charState,
-        level: rev.statWindow.level?.value ?? charState.level,
-        observedStats: {
-          ...charState.observedStats,
-          ...rev.statWindow.observed,
-        },
-      });
-      setStatusMsg(`Applied Stat Window calibration to ${charState.name}.`);
-      return;
+    const nextState = applyReviewItemToCharacter(charState, rev, 'single');
+    if (!nextState) return;
+    onUpdateChar(nextState);
+    setReviewQueue((prev) =>
+      prev.map((item) => (item.id === rev.id ? { ...item, applied: true } : item)),
+    );
+    setStatusMsg(
+      rev.kind === 'stat_window'
+        ? `Applied Stat Window calibration to ${nextState.name}.`
+        : `Upserted "${rev.name}" (${rev.slot}, ${rev.stars}★) to ${nextState.name}.`,
+    );
+  };
+
+  const pendingQueueItems = reviewQueue.filter(
+    (rev) => !rev.applied && (rev.kind === 'stat_window' || rev.slot !== 'unknown'),
+  );
+
+  const handleUpsertAll = () => {
+    if (pendingQueueItems.length === 0) return;
+    let nextState = charState;
+    const appliedIds = new Set<string>();
+    const oldestFirst = [...pendingQueueItems].reverse();
+    for (let i = 0; i < oldestFirst.length; i++) {
+      const rev = oldestFirst[i]!;
+      const updated = applyReviewItemToCharacter(nextState, rev, String(i));
+      if (updated) {
+        nextState = updated;
+        appliedIds.add(rev.id);
+      }
     }
-
-    if (rev.tooltip && rev.slot !== 'unknown') {
-      const tt = rev.tooltip;
-      const allowLibaeExtras = isLibaeSlot(rev.slot);
-      const multiSlotCap = rev.slot === 'ring' ? 4 : rev.slot === 'pendant' ? 2 : 1;
-      const sameSlotItems = charState.equipped.filter((eq) => eq.slot === rev.slot);
-      const matchedByName = sameSlotItems.find(
-        (eq) => eq.name.toLowerCase() === rev.name.trim().toLowerCase(),
-      );
-      const existing =
-        multiSlotCap > 1
-          ? matchedByName ??
-            (sameSlotItems.length >= multiSlotCap ? sameSlotItems[0] : undefined)
-          : sameSlotItems[0];
-
-      const nextEquip: EquipmentItem = {
-        id: existing?.id ?? `scan-${rev.slot}-${Date.now()}`,
-        name: rev.name,
-        slot: rev.slot,
-        itemLevel: rev.itemLevel,
-        stars: rev.stars,
-        baseStat: Object.keys(tt.baseStat).length > 0 ? tt.baseStat : existing?.baseStat ?? {},
-        sfStat: Object.keys(tt.sfStat).length > 0 ? tt.sfStat : existing?.sfStat ?? {},
-        flameStat: Object.keys(tt.flameStat).length > 0 ? tt.flameStat : existing?.flameStat ?? {},
-        flameAllStatPct: tt.flameAllStatPct ?? existing?.flameAllStatPct,
-        baseAttack: tt.baseAttack > 0 ? tt.baseAttack : existing?.baseAttack ?? 0,
-        sfAttack: tt.sfAttack > 0 ? tt.sfAttack : existing?.sfAttack ?? 0,
-        flameAttack: tt.flameAttack > 0 ? tt.flameAttack : existing?.flameAttack ?? 0,
-        baseWeaponAttack: existing?.baseWeaponAttack,
-        isFlameAdvantaged: existing?.isFlameAdvantaged ?? true,
-        potentialTier: rev.potentialTier,
-        potentialLines:
-          tt.potentialLines.length > 0
-            ? tt.potentialLines.map((p) => p.value)
-            : existing?.potentialLines ?? [],
-        ownedSpares: existing?.ownedSpares ?? 0,
-        isLibae: /libae/i.test(rev.name) || existing?.isLibae,
-        isHologram: tt.isTemporary.value || existing?.isHologram,
-        expiresAtIso: tt.isTemporary.value
-          ? (rev.expiresAtIso ?? existing?.expiresAtIso)
-          : undefined,
-        isMapaeBadge: /mapae/i.test(rev.name) || existing?.isMapaeBadge,
-        equipSkills: allowLibaeExtras
-          ? tt.equipSkills.length > 0
-            ? tt.equipSkills.map((s) => s.value)
-            : existing?.equipSkills
-          : undefined,
-        socketColors: allowLibaeExtras
-          ? tt.jewelSockets.length > 0
-            ? tt.jewelSockets.map((s) => s.color)
-            : existing?.socketColors
-          : undefined,
-        socketedJewels: allowLibaeExtras ? existing?.socketedJewels : undefined,
-        spareCategory: existing?.spareCategory,
-      };
-
-      const replaced = existing
-        ? charState.equipped.map((eq) => (eq.id === existing.id ? nextEquip : eq))
-        : [...charState.equipped, nextEquip];
-
-      onUpdateChar({ ...charState, equipped: replaced });
-      setStatusMsg(`Upserted "${rev.name}" (${rev.slot}, ${rev.stars}★) to ${charState.name}.`);
-    }
+    if (appliedIds.size === 0) return;
+    onUpdateChar(nextState);
+    setReviewQueue((prev) =>
+      prev.map((item) => (appliedIds.has(item.id) ? { ...item, applied: true } : item)),
+    );
+    setStatusMsg(`Upserted ${appliedIds.size} queued item(s) to ${nextState.name}.`);
   };
 
   return (
@@ -619,11 +811,21 @@ export function StreamCaptureView({
             <div>
               <h2 className="panel-title">Confidence Review Queue</h2>
               <p className="panel-subtitle">
-                Green ≥ 95% · Amber 75–95% · Red &lt; 75% (editable before Upsert)
+                Green ≥ 95% · Amber 75–95% · Red &lt; 75% (unlimited sweep queue · inline editable)
               </p>
             </div>
             {reviewQueue.length > 0 && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                {pendingQueueItems.length > 0 && (
+                  <button
+                    id="btn-upsert-all-queue"
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={handleUpsertAll}
+                  >
+                    Upsert All ({pendingQueueItems.length})
+                  </button>
+                )}
                 <span className="badge mono">{reviewQueue.length}</span>
                 <button
                   id="btn-clear-review-queue"
@@ -654,21 +856,36 @@ export function StreamCaptureView({
                       display: 'flex',
                       alignItems: 'center',
                       justifyContent: 'space-between',
+                      gap: '8px',
                       marginBottom: '8px',
                     }}
                   >
                     <span style={{ fontWeight: 600, fontSize: '13px' }}>{rev.name}</span>
-                    <span
-                      className={`badge ${
-                        rev.level === 'green'
-                          ? 'badge-emerald'
-                          : rev.level === 'amber'
-                            ? 'badge-gold'
-                            : 'badge-terracotta'
-                      }`}
-                    >
-                      {rev.level.toUpperCase()} {Math.round(rev.confidence * 100)}%
-                    </span>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span
+                        className={`badge ${
+                          rev.level === 'green'
+                            ? 'badge-emerald'
+                            : rev.level === 'amber'
+                              ? 'badge-gold'
+                              : 'badge-terracotta'
+                        }`}
+                      >
+                        {rev.level.toUpperCase()} {Math.round(rev.confidence * 100)}%
+                      </span>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        style={{ padding: '1px 6px', lineHeight: 1.2 }}
+                        title="Remove from review queue"
+                        aria-label={`Remove ${rev.name} from review queue`}
+                        onClick={() =>
+                          setReviewQueue((prev) => prev.filter((item) => item.id !== rev.id))
+                        }
+                      >
+                        ×
+                      </button>
+                    </div>
                   </div>
 
                   {rev.kind === 'tooltip' ? (
@@ -721,12 +938,47 @@ export function StreamCaptureView({
 
                   {rev.tooltip && (
                     <div style={{ fontSize: '11.5px', color: 'var(--ink-secondary)', marginBottom: '8px' }}>
-                      {rev.tooltip.potentialLines.length > 0 ? (
-                        <div className="mono" style={{ fontSize: '11px', marginBottom: '4px' }}>
-                          <strong>Potentials:</strong>{' '}
-                          {rev.tooltip.potentialLines
-                            .map((p) => p.value.label ?? `${p.value.statKind} +${p.value.value}`)
-                            .join(' · ')}
+                      {rev.potentialLines && rev.potentialLines.length > 0 ? (
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', marginBottom: '6px' }}>
+                          {rev.potentialLines.map((p, pi) => {
+                            const note = rev.tooltip?.potentialLines[pi]?.notes;
+                            const suffix = p.statKind === 'cdrSec' ? 's' : '%';
+                            return (
+                              <div
+                                key={`${rev.id}-pot-${pi}`}
+                                className="mono"
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '4px',
+                                  flexWrap: 'wrap',
+                                  fontSize: '11px',
+                                }}
+                              >
+                                <span>{formatPotentialPrefix(p)}</span>
+                                <input
+                                  type="number"
+                                  className="input input-num"
+                                  style={{ width: '54px', padding: '2px 5px', fontSize: '11px' }}
+                                  value={p.value}
+                                  aria-label={`${rev.name} potential line ${pi + 1}`}
+                                  onChange={(e) =>
+                                    updatePotentialLineValue(
+                                      rev.id,
+                                      pi,
+                                      Number(e.target.value) || 0,
+                                    )
+                                  }
+                                />
+                                <span>{suffix}</span>
+                                {note && (
+                                  <span style={{ color: 'var(--accent-gold)', fontSize: '10.5px' }}>
+                                    ({note})
+                                  </span>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       ) : (
                         rev.potentialTier !== 'none' && (
@@ -760,10 +1012,15 @@ export function StreamCaptureView({
                     </div>
                   )}
 
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                    <span style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>
-                      {rev.capturedAt}
-                    </span>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+                      <span style={{ fontSize: '11px', color: 'var(--ink-muted)' }}>
+                        {rev.capturedAt}
+                      </span>
+                      {rev.applied && (
+                        <span className="badge badge-emerald">Upserted ✓</span>
+                      )}
+                    </div>
                     <button
                       id={`btn-upsert-${idx}`}
                       type="button"
@@ -771,7 +1028,7 @@ export function StreamCaptureView({
                       disabled={rev.kind === 'tooltip' && rev.slot === 'unknown'}
                       onClick={() => handleUpsertToCharacter(rev)}
                     >
-                      Upsert to Character
+                      {rev.applied ? 'Re-Upsert' : 'Upsert to Character'}
                     </button>
                   </div>
                 </div>
