@@ -1,7 +1,65 @@
+import { countHeaderStars } from './channels.ts';
 import type { DetectedTooltip, Rect, RgbaFrame } from './types.ts';
 
-function isDarkTooltipBg(r: number, g: number, b: number): boolean {
-  return r <= 56 && g <= 62 && b <= 74;
+function isSyntheticDarkTooltipBg(r: number, g: number, b: number): boolean {
+  // Synthetic golden tooltips use [18, 22, 32]; exclude near-black game map tiles (sum < 24)
+  return r <= 40 && g <= 44 && b <= 56 && r + g + b >= 24;
+}
+
+function isGmsDarkSlate(r: number, g: number, b: number): boolean {
+  return (
+    r >= 24 &&
+    r <= 84 &&
+    g >= 28 &&
+    g <= 92 &&
+    b >= 34 &&
+    b <= 104 &&
+    b - r >= 2 &&
+    b - r <= 32
+  );
+}
+
+function isGmsCpTealBar(r: number, g: number, b: number): boolean {
+  return (
+    r >= 46 &&
+    r <= 86 &&
+    g >= 80 &&
+    g <= 120 &&
+    b >= 100 &&
+    b <= 146 &&
+    b - r >= 22
+  );
+}
+
+function isGmsStatSlate(r: number, g: number, b: number): boolean {
+  return (
+    r >= 88 &&
+    r <= 162 &&
+    g >= 98 &&
+    g <= 172 &&
+    b >= 110 &&
+    b <= 184 &&
+    b >= r
+  );
+}
+
+function isGmsGoldStar(r: number, g: number, b: number): boolean {
+  return r >= 190 && g >= 150 && b <= 95 && r - b >= 100;
+}
+
+function rectsOverlap(a: Rect, b: Rect, minIou = 0.25): boolean {
+  const x0 = Math.max(a.x, b.x);
+  const y0 = Math.max(a.y, b.y);
+  const x1 = Math.min(a.x + a.width, b.x + b.width);
+  const y1 = Math.min(a.y + a.height, b.y + b.height);
+  if (x1 <= x0 || y1 <= y0) return false;
+  const inter = (x1 - x0) * (y1 - y0);
+  const union = a.width * a.height + b.width * b.height - inter;
+  return inter / Math.max(1, union) >= minIou;
+}
+
+function pointInsideRect(x: number, y: number, r: Rect): boolean {
+  return x >= r.x && x <= r.x + r.width && y >= r.y && y <= r.y + r.height;
 }
 
 export function computeRegionL1Diff(
@@ -159,10 +217,595 @@ function estimateDpiScale(frame: RgbaFrame, rect: Rect, isStatWin: boolean): num
 }
 
 /**
- * Locates dark-translucent MapleStory tooltip / Stat Window boxes across
- * 1366x768, 1920x1080, and 2560x1440 frames without hard-coded pixel positions.
+ * Detects the GMS v.272+ Character Stat Window anchored by its distinctive
+ * teal Combat Power bar sitting directly above the Stat & Combat panels.
  */
-export function detectTooltipRegions(frame: RgbaFrame): readonly DetectedTooltip[] {
+function detectGmsStatWindow(frame: RgbaFrame): DetectedTooltip | null {
+  const { width: w, height: h, data } = frame;
+  const step = Math.max(2, Math.floor(w / 640));
+  const cols = Math.floor(w / step);
+  const rows = Math.floor(h / step);
+  const mask = new Uint8Array(cols * rows);
+
+  for (let gy = 0; gy < rows; gy++) {
+    const py = gy * step;
+    const rowOff = py * w;
+    for (let gx = 0; gx < cols; gx++) {
+      const px = gx * step;
+      const idx = (rowOff + px) * 4;
+      if (isGmsCpTealBar(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+        mask[gy * cols + gx] = 1;
+      }
+    }
+  }
+
+  const visited = new Uint8Array(cols * rows);
+  let bestBar: { rect: Rect; score: number } | null = null;
+
+  for (let sy = 0; sy < rows; sy++) {
+    for (let sx = 0; sx < cols; sx++) {
+      const start = sy * cols + sx;
+      if (!mask[start] || visited[start]) continue;
+
+      const queue: number[] = [start];
+      visited[start] = 1;
+      let minGx = sx;
+      let maxGx = sx;
+      let minGy = sy;
+      let maxGy = sy;
+      let cnt = 0;
+
+      while (queue.length > 0) {
+        const cur = queue.pop()!;
+        const cx = cur % cols;
+        const cy = (cur - cx) / cols;
+        cnt++;
+        if (cx < minGx) minGx = cx;
+        if (cx > maxGx) maxGx = cx;
+        if (cy < minGy) minGy = cy;
+        if (cy > maxGy) maxGy = cy;
+
+        const nbs = [
+          cx > 0 ? cur - 1 : -1,
+          cx + 1 < cols ? cur + 1 : -1,
+          cy > 0 ? cur - cols : -1,
+          cy + 1 < rows ? cur + cols : -1,
+        ];
+        for (const nb of nbs) {
+          if (nb >= 0 && mask[nb] && !visited[nb]) {
+            visited[nb] = 1;
+            queue.push(nb);
+          }
+        }
+      }
+
+      const bw = (maxGx - minGx + 1) * step;
+      const bh = (maxGy - minGy + 1) * step;
+      if (bw < w * 0.16 || bw > w * 0.38) continue;
+      const aspect = bw / Math.max(1, bh);
+      if (aspect < 6.0 || aspect > 22.0) continue;
+      const bboxCells = (maxGx - minGx + 1) * (maxGy - minGy + 1);
+      const fill = cnt / Math.max(1, bboxCells);
+      if (fill < 0.45) continue;
+
+      // Pixel-refine Combat Power teal bar bounds
+      const roughX = minGx * step;
+      const roughY = minGy * step;
+      const midY = Math.min(h - 1, Math.floor(roughY + bh * 0.5));
+      const midX = Math.min(w - 1, Math.floor(roughX + bw * 0.5));
+
+      let x0 = roughX;
+      while (x0 > Math.max(0, roughX - step * 2)) {
+        const idx = (midY * w + (x0 - 1)) * 4;
+        if (!isGmsCpTealBar(data[idx]!, data[idx + 1]!, data[idx + 2]!)) break;
+        x0--;
+      }
+      let x1 = roughX + bw - 1;
+      while (x1 < Math.min(w - 1, roughX + bw + step * 2)) {
+        const idx = (midY * w + (x1 + 1)) * 4;
+        if (!isGmsCpTealBar(data[idx]!, data[idx + 1]!, data[idx + 2]!)) break;
+        x1++;
+      }
+      let y0 = roughY;
+      while (y0 > Math.max(0, roughY - step * 2)) {
+        const idx = ((y0 - 1) * w + midX) * 4;
+        if (!isGmsCpTealBar(data[idx]!, data[idx + 1]!, data[idx + 2]!)) break;
+        y0--;
+      }
+      let y1 = roughY + bh - 1;
+      while (y1 < Math.min(h - 1, roughY + bh + step * 2)) {
+        const idx = ((y1 + 1) * w + midX) * 4;
+        if (!isGmsCpTealBar(data[idx]!, data[idx + 1]!, data[idx + 2]!)) break;
+        y1++;
+      }
+
+      const refW = x1 - x0 + 1;
+      const refH = y1 - y0 + 1;
+
+      // Verify Stat slate panel exists directly below Combat Power bar
+      const probeBelowY = Math.min(h - 1, y1 + Math.max(8, Math.round(refH * 2.5)));
+      let slateHits = 0;
+      let slateTot = 0;
+      for (let px = x0 + 10; px <= x1 - 10; px += Math.max(4, Math.floor(refW / 18))) {
+        const idx = (probeBelowY * w + px) * 4;
+        slateTot++;
+        if (isGmsStatSlate(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+          slateHits++;
+        }
+      }
+      if (slateTot === 0 || slateHits / slateTot < 0.45) continue;
+
+      if (!bestBar || cnt > bestBar.score) {
+        bestBar = {
+          rect: { x: x0, y: y0, width: refW, height: refH },
+          score: cnt,
+        };
+      }
+    }
+  }
+
+  if (!bestBar) return null;
+  const cp = bestBar.rect;
+  const statX = Math.max(0, cp.x - Math.round(cp.width * 0.03));
+  const statW = Math.min(w - statX, Math.round(cp.width * 1.06));
+  const statY = Math.max(0, cp.y - Math.round(cp.width * 0.105));
+  const statH = Math.min(h - statY, Math.round(cp.width * 1.02));
+
+  const ciY = Math.max(0, statY - Math.round(cp.width * 0.515));
+  const ciH = Math.max(20, statY - ciY);
+
+  return {
+    rect: { x: statX, y: statY, width: statW, height: statH },
+    dpiScale: Math.max(0.85, statW / 445),
+    kind: 'stat_window',
+    style: 'gms_v272',
+    auxRects: {
+      cpBarRect: cp,
+      charInfoRect: { x: statX, y: ciY, width: statW, height: ciH },
+    },
+  };
+}
+
+function findVerticalTooltipSeam(
+  frame: RgbaFrame,
+  searchMinX: number,
+  searchMaxX: number,
+  yStart: number,
+  yEnd: number,
+  isLeftSide: boolean,
+): number | null {
+  const { width: w, height: h, data } = frame;
+  const xMin = Math.max(3, Math.floor(searchMinX));
+  const xMax = Math.min(w - 4, Math.ceil(searchMaxX));
+  const ys = Math.max(0, Math.floor(yStart));
+  const ye = Math.min(h - 1, Math.ceil(yEnd));
+  if (xMax <= xMin || ye <= ys + 20) return null;
+
+  let bestX = -1;
+  let bestScore = -1;
+  const stepY = Math.max(2, Math.floor((ye - ys) / 90));
+
+  for (let x = xMin; x <= xMax; x++) {
+    let score = 0;
+    let total = 0;
+    for (let y = ys; y <= ye; y += stepY) {
+      total++;
+      const cIdx = (y * w + x) * 4;
+      const inX = isLeftSide ? x + 4 : x - 4;
+      const outX = isLeftSide ? x - 3 : x + 3;
+      const iIdx = (y * w + inX) * 4;
+      const oIdx = (y * w + outX) * 4;
+
+      const r = data[cIdx]!;
+      const g = data[cIdx + 1]!;
+      const b = data[cIdx + 2]!;
+      const ir = data[iIdx]!;
+      const ig = data[iIdx + 1]!;
+      const ib = data[iIdx + 2]!;
+      const or = data[oIdx]!;
+      const og = data[oIdx + 1]!;
+      const ob = data[oIdx + 2]!;
+
+      const cLum = r + g + b;
+      const iLum = ir + ig + ib;
+      const oLum = or + og + ob;
+      const insideSlate = isGmsDarkSlate(ir, ig, ib);
+      if (!insideSlate) continue;
+
+      const neutralBorder =
+        r >= 52 && r <= 170 && Math.abs(r - g) <= 22 && Math.abs(b - g) <= 28;
+      if (neutralBorder && (cLum - iLum >= 16 || cLum - oLum >= 16)) {
+        score += 2;
+      } else if (!isGmsDarkSlate(or, og, ob)) {
+        score += 1;
+      }
+    }
+
+    if (total > 0 && score >= total * 0.45 && score > bestScore) {
+      bestScore = score;
+      bestX = x;
+    }
+  }
+
+  return bestX >= 0 ? bestX : null;
+}
+
+function locateIconBoxInTooltip(
+  frame: RgbaFrame,
+  tooltipRect: Rect,
+): Rect | undefined {
+  const { width: w, height: h, data } = frame;
+  const tw = tooltipRect.width;
+  const ibX = tooltipRect.x + Math.round(tw * 0.048);
+  const ibSize = Math.max(16, Math.round(tw * 0.238));
+  const ySearchStart = Math.max(0, tooltipRect.y + Math.round(tw * 0.14));
+  const ySearchEnd = Math.min(
+    h - 1,
+    tooltipRect.y + Math.round(tw * 0.68),
+  );
+
+  // Look for bottom horizontal bright silver border of icon box spanning [ibX..ibX+ibSize]
+  const silverRows: number[] = [];
+  for (let y = ySearchStart; y <= ySearchEnd; y++) {
+    let brightNeutral = 0;
+    let span = 0;
+    const rowOff = y * w;
+    for (let x = ibX + 2; x < Math.min(w, ibX + ibSize - 2); x++) {
+      span++;
+      const idx = (rowOff + x) * 4;
+      const r = data[idx]!;
+      const g = data[idx + 1]!;
+      const b = data[idx + 2]!;
+      if (r >= 135 && g >= 135 && b >= 135 && Math.abs(r - b) <= 26) {
+        brightNeutral++;
+      }
+    }
+    if (span > 0 && brightNeutral / span >= 0.65) {
+      silverRows.push(y);
+    }
+  }
+
+  if (silverRows.length >= 2) {
+    const bottomEdge = silverRows[silverRows.length - 1]!;
+    const topEdge = Math.max(tooltipRect.y + 4, bottomEdge - ibSize + 1);
+    return {
+      x: ibX,
+      y: topEdge,
+      width: ibSize,
+      height: ibSize,
+    };
+  }
+
+  return undefined;
+}
+
+function buildTooltipFromCenterAnchor(
+  frame: RgbaFrame,
+  cx: number,
+  anchorY: number,
+  isStarAnchor: boolean,
+  blockedRects: readonly Rect[],
+): { readonly tooltip: DetectedTooltip; readonly stars: number } | null {
+  const { width: w, height: h, data } = frame;
+  const nomW = Math.round(w * 0.169);
+
+  const probeY0 = anchorY + Math.max(12, Math.round(nomW * 0.08));
+  const probeY1 = Math.min(h - 8, anchorY + Math.round(nomW * 1.45));
+
+  const seamL = findVerticalTooltipSeam(
+    frame,
+    cx - nomW * 0.65,
+    cx - nomW * 0.34,
+    probeY0,
+    probeY1,
+    true,
+  );
+  const seamR = findVerticalTooltipSeam(
+    frame,
+    cx + nomW * 0.34,
+    cx + nomW * 0.65,
+    probeY0,
+    probeY1,
+    false,
+  );
+
+  let x0: number;
+  let x1: number;
+  if (seamL !== null && seamR !== null) {
+    x0 = seamL;
+    x1 = seamR;
+  } else if (seamL !== null) {
+    x0 = seamL;
+    x1 = Math.min(w - 1, seamL + nomW);
+  } else if (seamR !== null) {
+    x1 = seamR;
+    x0 = Math.max(0, seamR - nomW);
+  } else {
+    return null;
+  }
+
+  const tw = x1 - x0 + 1;
+  if (tw < w * 0.14 || tw > w * 0.22) return null;
+
+  // Verify the anchor band itself rests on dark-slate interior (rejects white inventory portrait)
+  const starBandTop = Math.max(0, anchorY - 4);
+  const starBandBot = Math.min(h - 1, anchorY + Math.max(8, Math.round(tw * 0.06)));
+  let anchorSlate = 0;
+  let anchorNonGold = 0;
+  for (let y = starBandTop; y <= starBandBot; y += 2) {
+    for (
+      let x = x0 + Math.round(tw * 0.12);
+      x <= x1 - Math.round(tw * 0.12);
+      x += Math.max(3, Math.floor(tw / 24))
+    ) {
+      const idx = (y * w + x) * 4;
+      const r = data[idx]!;
+      const g = data[idx + 1]!;
+      const b = data[idx + 2]!;
+      if (isGmsGoldStar(r, g, b)) continue;
+      anchorNonGold++;
+      if (isGmsDarkSlate(r, g, b)) {
+        anchorSlate++;
+      }
+    }
+  }
+  if (anchorNonGold > 0 && anchorSlate / anchorNonGold < 0.35) {
+    return null;
+  }
+
+  // Refine top edge y0
+  let y0 = anchorY;
+  const maxUp = isStarAnchor ? Math.round(tw * 0.12) : Math.round(tw * 0.45);
+  const scanLeft = x0 + Math.round(tw * 0.1);
+  const scanRight = x1 - Math.round(tw * 0.1);
+  let nonSlateStreak = 0;
+
+  for (let y = anchorY; y >= Math.max(0, anchorY - maxUp); y--) {
+    let slateCnt = 0;
+    let tot = 0;
+    for (let x = scanLeft; x <= scanRight; x += Math.max(4, Math.floor(tw / 16))) {
+      tot++;
+      const idx = (y * w + x) * 4;
+      if (isGmsDarkSlate(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+        slateCnt++;
+      }
+    }
+    const frac = tot > 0 ? slateCnt / tot : 0;
+    if (frac < 0.35) {
+      nonSlateStreak++;
+      if (nonSlateStreak >= 2) {
+        y0 = y + 2;
+        break;
+      }
+    } else {
+      nonSlateStreak = 0;
+      y0 = y;
+    }
+  }
+
+  // Clamp top edge cleanly so inventory panels above stars never pull y0 way up
+  if (isStarAnchor) {
+    y0 = Math.max(y0, anchorY - Math.round(tw * 0.085));
+  }
+
+  // Refine bottom edge y1 by scanning dark-slate rows downward
+  const startDown = Math.min(h - 1, y0 + Math.round(tw * 0.72));
+  let y1 = startDown;
+  let endStreak = 0;
+  for (let y = startDown; y < h; y++) {
+    let slateCnt = 0;
+    let tot = 0;
+    for (let x = scanLeft; x <= scanRight; x += Math.max(4, Math.floor(tw / 18))) {
+      tot++;
+      const idx = (y * w + x) * 4;
+      const r = data[idx]!;
+      const g = data[idx + 1]!;
+      const b = data[idx + 2]!;
+      if (
+        isGmsDarkSlate(r, g, b) ||
+        (r >= 40 && r <= 125 && Math.abs(r - g) <= 20 && b >= g)
+      ) {
+        slateCnt++;
+      }
+    }
+    const frac = tot > 0 ? slateCnt / tot : 0;
+    if (frac >= 0.4) {
+      endStreak = 0;
+      y1 = y;
+    } else {
+      endStreak++;
+      if (endStreak >= 4) break;
+    }
+  }
+
+  const th = y1 - y0 + 1;
+  if (th < tw * 1.1 || th > h * 0.92) return null;
+
+  const rect: Rect = { x: x0, y: y0, width: tw, height: th };
+  if (blockedRects.some((br) => rectsOverlap(rect, br, 0.25))) {
+    return null;
+  }
+
+  // Verify substantial dark-slate interior
+  let interiorSlate = 0;
+  let interiorTot = 0;
+  for (let y = y0 + Math.round(tw * 0.28); y < y1 - 8; y += Math.max(6, Math.floor(th / 24))) {
+    for (let x = x0 + Math.round(tw * 0.36); x < x1 - 8; x += Math.max(6, Math.floor(tw / 14))) {
+      interiorTot++;
+      const idx = (y * w + x) * 4;
+      if (isGmsDarkSlate(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+        interiorSlate++;
+      }
+    }
+  }
+  if (interiorTot === 0 || interiorSlate / interiorTot < 0.42) return null;
+
+  const dpiScale = Math.max(0.55, tw / 320);
+  let countedStars = 0;
+  if (isStarAnchor) {
+    const starRes = countHeaderStars(
+      frame,
+      { x: x0, y: y0, width: tw, height: Math.max(14, Math.round(tw * 0.14)) },
+      dpiScale,
+    );
+    countedStars = starRes.stars;
+    if (countedStars < 5) {
+      return null;
+    }
+  }
+
+  const iconBoxRect = locateIconBoxInTooltip(frame, rect);
+
+  return {
+    tooltip: {
+      rect,
+      dpiScale,
+      kind: 'equipment',
+      style: 'gms_v272',
+      auxRects: iconBoxRect ? { iconBoxRect } : undefined,
+    },
+    stars: countedStars,
+  };
+}
+
+function detectGmsEquipmentTooltips(
+  frame: RgbaFrame,
+  blockedRects: readonly Rect[],
+): DetectedTooltip[] {
+  const { width: w, height: h, data } = frame;
+  const binH = Math.max(5, Math.round(h * 0.01));
+  const yBins = new Map<number, number[]>();
+
+  for (let y = 0; y < h; y++) {
+    const rowOff = y * w;
+    for (let x = 0; x < w; x++) {
+      const idx = (rowOff + x) * 4;
+      if (isGmsGoldStar(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+        const by = Math.floor(y / binH);
+        let arr = yBins.get(by);
+        if (!arr) {
+          arr = [];
+          yBins.set(by, arr);
+        }
+        arr.push(x);
+      }
+    }
+  }
+
+  interface StarAnchor {
+    readonly cx: number;
+    readonly cy: number;
+    readonly minX: number;
+    readonly maxX: number;
+  }
+
+  const anchors: StarAnchor[] = [];
+  const xGap = Math.max(16, Math.round(w * 0.025));
+
+  for (const [by, xsRaw] of yBins.entries()) {
+    if (xsRaw.length < 10) continue;
+    const xs = [...xsRaw].sort((a, b) => a - b);
+    let clStart = xs[0]!;
+    let clEnd = xs[0]!;
+    let clCount = 1;
+
+    const flushCluster = () => {
+      const span = clEnd - clStart;
+      if (span >= w * 0.032 && span <= w * 0.21 && clCount >= 10) {
+        const cy = by * binH + Math.floor(binH / 2);
+        const cx = Math.floor((clStart + clEnd) / 2);
+        anchors.push({ cx, cy, minX: clStart, maxX: clEnd });
+      }
+    };
+
+    for (let i = 1; i < xs.length; i++) {
+      const xv = xs[i]!;
+      if (xv - clEnd <= xGap) {
+        clEnd = xv;
+        clCount++;
+      } else {
+        flushCluster();
+        clStart = xv;
+        clEnd = xv;
+        clCount = 1;
+      }
+    }
+    flushCluster();
+  }
+
+  // Evaluate candidates first, preferring highest real star counts and top positions
+  anchors.sort((a, b) => a.cy - b.cy);
+  const candidates: Array<{ readonly tooltip: DetectedTooltip; readonly stars: number }> = [];
+  for (const anc of anchors) {
+    if (blockedRects.some((br) => pointInsideRect(anc.cx, anc.cy, br))) {
+      continue;
+    }
+    const built = buildTooltipFromCenterAnchor(
+      frame,
+      anc.cx,
+      anc.cy,
+      true,
+      blockedRects,
+    );
+    if (built) {
+      candidates.push(built);
+    }
+  }
+
+  candidates.sort((a, b) => b.stars - a.stars || a.tooltip.rect.y - b.tooltip.rect.y);
+  const results: DetectedTooltip[] = [];
+  for (const c of candidates) {
+    if (!results.some((r) => rectsOverlap(r.rect, c.tooltip.rect, 0.2))) {
+      results.push(c.tooltip);
+    }
+  }
+
+  // Fallback 0-star silver-icon-box scan when no starred tooltip overlaps it
+  if (results.length === 0) {
+    const nomW = Math.round(w * 0.169);
+    const minBar = Math.round(w * 0.032);
+    const maxBar = Math.round(w * 0.052);
+    for (let y = Math.round(h * 0.08); y < h - Math.round(h * 0.2); y += 3) {
+      const rowOff = y * w;
+      let runStart = -1;
+      for (let x = 0; x < w - Math.round(nomW * 0.7); x += 2) {
+        const idx = (rowOff + x) * 4;
+        const r = data[idx]!;
+        const g = data[idx + 1]!;
+        const b = data[idx + 2]!;
+        const silver = r >= 150 && g >= 150 && b >= 150 && Math.abs(r - b) <= 22;
+        if (silver) {
+          if (runStart < 0) runStart = x;
+        } else if (runStart >= 0) {
+          const runLen = x - runStart;
+          if (runLen >= minBar && runLen <= maxBar) {
+            const estCx = runStart + Math.round(nomW * 0.44);
+            if (
+              !results.some((reg) => pointInsideRect(estCx, y, reg.rect)) &&
+              !blockedRects.some((br) => pointInsideRect(estCx, y, br))
+            ) {
+              const built = buildTooltipFromCenterAnchor(
+                frame,
+                estCx,
+                y,
+                false,
+                blockedRects,
+              );
+              if (built && !results.some((reg) => rectsOverlap(reg.rect, built.tooltip.rect, 0.2))) {
+                results.push(built.tooltip);
+              }
+            }
+          }
+          runStart = -1;
+        }
+      }
+    }
+  }
+
+  return results;
+}
+
+function detectSyntheticRegions(frame: RgbaFrame): readonly DetectedTooltip[] {
   const { width: w, height: h, data } = frame;
   if (w < 180 || h < 160) return [];
 
@@ -179,7 +822,7 @@ export function detectTooltipRegions(frame: RgbaFrame): readonly DetectedTooltip
       const px = gx * gridStep + 2;
       if (px >= w) continue;
       const idx = (rowOff + px) * 4;
-      if (isDarkTooltipBg(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+      if (isSyntheticDarkTooltipBg(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
         darkGrid[gy * cols + gx] = 1;
       }
     }
@@ -237,35 +880,34 @@ export function detectTooltipRegions(frame: RgbaFrame): readonly DetectedTooltip
       const fillRatio = cellCount / Math.max(1, bboxCells);
       if (fillRatio < 0.55) continue;
 
-      // Refine exact outer edges pixel-by-pixel inside 8px halo
       const probeY = Math.min(h - 1, Math.floor(roughY + roughH * 0.5));
       const probeX = Math.min(w - 1, Math.floor(roughX + roughW * 0.5));
 
       let x0 = Math.max(0, roughX - gridStep);
       while (x0 < roughX + gridStep && x0 < w) {
         const idx = (probeY * w + x0) * 4;
-        if (isDarkTooltipBg(data[idx]!, data[idx + 1]!, data[idx + 2]!)) break;
+        if (isSyntheticDarkTooltipBg(data[idx]!, data[idx + 1]!, data[idx + 2]!)) break;
         x0++;
       }
 
       let x1 = Math.min(w - 1, roughX + roughW + gridStep);
       while (x1 > roughX + roughW - gridStep && x1 > x0) {
         const idx = (probeY * w + x1) * 4;
-        if (isDarkTooltipBg(data[idx]!, data[idx + 1]!, data[idx + 2]!)) break;
+        if (isSyntheticDarkTooltipBg(data[idx]!, data[idx + 1]!, data[idx + 2]!)) break;
         x1--;
       }
 
       let y0 = Math.max(0, roughY - gridStep);
       while (y0 < roughY + gridStep && y0 < h) {
         const idx = (y0 * w + probeX) * 4;
-        if (isDarkTooltipBg(data[idx]!, data[idx + 1]!, data[idx + 2]!)) break;
+        if (isSyntheticDarkTooltipBg(data[idx]!, data[idx + 1]!, data[idx + 2]!)) break;
         y0++;
       }
 
       let y1 = Math.min(h - 1, roughY + roughH + gridStep);
       while (y1 > roughY + roughH - gridStep && y1 > y0) {
         const idx = (y1 * w + probeX) * 4;
-        if (isDarkTooltipBg(data[idx]!, data[idx + 1]!, data[idx + 2]!)) break;
+        if (isSyntheticDarkTooltipBg(data[idx]!, data[idx + 1]!, data[idx + 2]!)) break;
         y1--;
       }
 
@@ -284,7 +926,42 @@ export function detectTooltipRegions(frame: RgbaFrame): readonly DetectedTooltip
         rect,
         dpiScale,
         kind: isStatWin ? 'stat_window' : 'equipment',
+        style: 'synthetic',
       });
+    }
+  }
+
+  return regions;
+}
+
+/**
+ * Locates both real GMS v.272 tooltips / Stat Windows and synthetic golden
+ * frames across arbitrary resolutions (1024x575, 1366x768, 1920x1080, 2560x1440).
+ */
+export function detectTooltipRegions(frame: RgbaFrame): readonly DetectedTooltip[] {
+  const { width: w, height: h } = frame;
+  if (w < 180 || h < 160) return [];
+
+  const regions: DetectedTooltip[] = [];
+
+  const blockedRects: Rect[] = [];
+  const statWin = detectGmsStatWindow(frame);
+  if (statWin) {
+    regions.push(statWin);
+    blockedRects.push(statWin.rect);
+    if (statWin.auxRects?.charInfoRect) {
+      blockedRects.push(statWin.auxRects.charInfoRect);
+    }
+  }
+
+  const tooltips = detectGmsEquipmentTooltips(frame, blockedRects);
+  for (const tt of tooltips) {
+    regions.push(tt);
+  }
+
+  for (const syn of detectSyntheticRegions(frame)) {
+    if (!regions.some((r) => rectsOverlap(r.rect, syn.rect, 0.25))) {
+      regions.push(syn);
     }
   }
 

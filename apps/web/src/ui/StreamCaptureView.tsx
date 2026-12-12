@@ -10,6 +10,7 @@ import { playCaptureChime } from '../capture/audio.ts';
 import {
   CaptureController,
   type CaptureTelemetry,
+  type OcrEngineStatus,
 } from '../capture/captureController.ts';
 
 export interface StreamCaptureViewProps {
@@ -59,6 +60,8 @@ export function StreamCaptureView({
 }: StreamCaptureViewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const controllerRef = useRef<CaptureController | null>(null);
+  const lastEquipKeyRef = useRef<string>('');
+  const lastStatKeyRef = useRef<string>('');
 
   const [streaming, setStreaming] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
@@ -74,7 +77,17 @@ export function StreamCaptureView({
     elapsedMs: number;
     stable: boolean;
     regions: number;
-  }>({ fps: 0, diff: 0, elapsedMs: 0, stable: false, regions: 0 });
+    ocrStatus: OcrEngineStatus;
+    ocrError?: string;
+  }>({
+    fps: 0,
+    diff: 0,
+    elapsedMs: 0,
+    stable: false,
+    regions: 0,
+    ocrStatus: 'idle',
+  });
+  const [lastRawLines, setLastRawLines] = useState<readonly string[]>([]);
   const [reviewQueue, setReviewQueue] = useState<ReviewItem[]>([]);
   const [capturedSlots, setCapturedSlots] = useState<Set<string>>(() => new Set());
 
@@ -100,16 +113,49 @@ export function StreamCaptureView({
       }
     }
 
-    // Draw detected tooltip bounding rectangles in Sage Emerald
-    ctx.strokeStyle = '#38a889';
-    ctx.lineWidth = Math.max(2, Math.round(w / 480));
+    const lineW = Math.max(2, Math.round(w / 480));
+    ctx.font = `600 ${Math.max(11, Math.round(w / 95))}px sans-serif`;
+
     for (const reg of t.result.detectedRegions) {
+      const isStat = reg.kind === 'stat_window';
+      const stroke = isStat ? '#38bdf8' : '#38a889';
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = lineW;
       ctx.strokeRect(
         reg.rect.x,
         reg.rect.y,
         reg.rect.width,
         reg.rect.height,
       );
+
+      if (reg.auxRects?.charInfoRect) {
+        ctx.save();
+        ctx.setLineDash([4, 3]);
+        ctx.strokeRect(
+          reg.auxRects.charInfoRect.x,
+          reg.auxRects.charInfoRect.y,
+          reg.auxRects.charInfoRect.width,
+          reg.auxRects.charInfoRect.height,
+        );
+        ctx.restore();
+      }
+      if (reg.auxRects?.iconBoxRect) {
+        ctx.save();
+        ctx.strokeStyle = '#d99b38';
+        ctx.lineWidth = Math.max(1, lineW - 1);
+        ctx.strokeRect(
+          reg.auxRects.iconBoxRect.x,
+          reg.auxRects.iconBoxRect.y,
+          reg.auxRects.iconBoxRect.width,
+          reg.auxRects.iconBoxRect.height,
+        );
+        ctx.restore();
+      }
+
+      const label = isStat ? 'STAT' : 'EQUIP';
+      const ly = Math.max(14, reg.rect.y - 4);
+      ctx.fillStyle = stroke;
+      ctx.fillText(label, reg.rect.x + 2, ly);
     }
   };
 
@@ -122,72 +168,100 @@ export function StreamCaptureView({
           elapsedMs: t.result.elapsedMs,
           stable: t.stable,
           regions: t.result.detectedRegions.length,
+          ocrStatus: t.ocrStatus,
+          ocrError: t.ocrError,
         });
         drawOverlayAndPreview(t);
+
+        if (t.ocrError) {
+          setStatusMsg(`OCR error: ${t.ocrError}`);
+        }
 
         const res: CvFrameResult = t.result;
         if (!t.stable) return;
 
+        const statusNotes: string[] = [];
+        const rawBatch: string[] = [];
+
+        if (res.statWindow) {
+          const sw = res.statWindow;
+          rawBatch.push(...sw.rawLines);
+          const statKey = `${sw.className?.value ?? ''}:${sw.level?.value ?? ''}:${sw.observed.combatPower ?? ''}:${sw.observed.str ?? ''}:${sw.observed.bossDamagePct ?? ''}`;
+          if (statKey !== lastStatKeyRef.current) {
+            lastStatKeyRef.current = statKey;
+            const level =
+              sw.overallConfidence >= 0.95
+                ? 'green'
+                : sw.overallConfidence >= 0.75
+                  ? 'amber'
+                  : 'red';
+            if (level === 'green') {
+              playCaptureChime(audioEnabled);
+            }
+            const entry: ReviewItem = {
+              id: `rev-stat-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              capturedAt: new Date().toLocaleTimeString(),
+              kind: 'stat_window',
+              name: `Stat Window (${sw.className?.value ?? charState.classId})`,
+              slot: 'unknown',
+              stars: 0,
+              itemLevel: sw.level?.value ?? charState.level,
+              potentialTier: 'none',
+              confidence: sw.overallConfidence,
+              level,
+              statWindow: sw,
+            };
+            setReviewQueue((prev) => [entry, ...prev].slice(0, 12));
+            setCapturedSlots((prev) => new Set([...prev, 'stat_window']));
+          }
+          statusNotes.push(
+            `Stat Window (CP ${sw.observed.combatPower?.toLocaleString() ?? '—'})`,
+          );
+        }
+
         if (res.tooltip) {
           const tt = res.tooltip;
-          const level =
-            tt.overallConfidence >= 0.95
-              ? 'green'
-              : tt.overallConfidence >= 0.75
-                ? 'amber'
-                : 'red';
-          if (level === 'green') {
-            playCaptureChime(audioEnabled);
+          rawBatch.push(...tt.rawLines);
+          const equipKey = `${tt.name.value}:${tt.slot.value}:${tt.stars.value}:${tt.potentialLines.map((p) => p.value.label).join('|')}:${tt.jewelSockets.map((j) => j.color).join(',')}`;
+          if (equipKey !== lastEquipKeyRef.current) {
+            lastEquipKeyRef.current = equipKey;
+            const level =
+              tt.overallConfidence >= 0.95
+                ? 'green'
+                : tt.overallConfidence >= 0.75
+                  ? 'amber'
+                  : 'red';
+            if (level === 'green') {
+              playCaptureChime(audioEnabled);
+            }
+            const entry: ReviewItem = {
+              id: `rev-eq-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+              capturedAt: new Date().toLocaleTimeString(),
+              kind: 'tooltip',
+              name: tt.name.value,
+              slot: tt.slot.value,
+              stars: tt.stars.value,
+              itemLevel: tt.itemLevel.value,
+              potentialTier: tt.potentialTier.value,
+              confidence: tt.overallConfidence,
+              level,
+              tooltip: tt,
+            };
+            setReviewQueue((prev) => [entry, ...prev].slice(0, 12));
+            if (tt.slot.value !== 'unknown') {
+              setCapturedSlots((prev) => new Set([...prev, tt.slot.value]));
+            }
           }
-          const entry: ReviewItem = {
-            id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            capturedAt: new Date().toLocaleTimeString(),
-            kind: 'tooltip',
-            name: tt.name.value,
-            slot: tt.slot.value,
-            stars: tt.stars.value,
-            itemLevel: tt.itemLevel.value,
-            potentialTier: tt.potentialTier.value,
-            confidence: tt.overallConfidence,
-            level,
-            tooltip: tt,
-          };
-          setReviewQueue((prev) => [entry, ...prev].slice(0, 12));
-          if (tt.slot.value !== 'unknown') {
-            setCapturedSlots((prev) => new Set([...prev, tt.slot.value]));
-          }
-          setStatusMsg(
-            `Parsed "${tt.name.value}" (${tt.stars.value}★, ${Math.round(tt.overallConfidence * 100)}% confidence)`,
+          statusNotes.push(
+            `"${tt.name.value}" (${tt.stars.value}★, ${Math.round(tt.overallConfidence * 100)}%)`,
           );
-        } else if (res.statWindow) {
-          const sw = res.statWindow;
-          const level =
-            sw.overallConfidence >= 0.95
-              ? 'green'
-              : sw.overallConfidence >= 0.75
-                ? 'amber'
-                : 'red';
-          if (level === 'green') {
-            playCaptureChime(audioEnabled);
-          }
-          const entry: ReviewItem = {
-            id: `rev-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            capturedAt: new Date().toLocaleTimeString(),
-            kind: 'stat_window',
-            name: `Stat Window (${sw.className?.value ?? charState.classId})`,
-            slot: 'unknown',
-            stars: 0,
-            itemLevel: sw.level?.value ?? charState.level,
-            potentialTier: 'none',
-            confidence: sw.overallConfidence,
-            level,
-            statWindow: sw,
-          };
-          setReviewQueue((prev) => [entry, ...prev].slice(0, 12));
-          setCapturedSlots((prev) => new Set([...prev, 'stat_window']));
-          setStatusMsg(
-            `Parsed Stat Window (CP ${sw.observed.combatPower?.toLocaleString() ?? '—'})`,
-          );
+        }
+
+        if (rawBatch.length > 0) {
+          setLastRawLines(rawBatch.slice(0, 32));
+        }
+        if (statusNotes.length > 0) {
+          setStatusMsg(`Parsed ${statusNotes.join(' + ')}`);
         }
       },
       () => {
@@ -209,10 +283,12 @@ export function StreamCaptureView({
 
   const handleStartShare = async () => {
     try {
+      lastEquipKeyRef.current = '';
+      lastStatKeyRef.current = '';
       await controllerRef.current?.startDisplayCapture();
       setStreaming(true);
       setStatusMsg(
-        'Live window share active (passive read-only). Hover gear in-game to capture.',
+        'Live window share active (passive read-only). Open Stat (S) or hover equipped gear to scan.',
       );
     } catch (err) {
       setStatusMsg(`Display capture cancelled or unavailable: ${(err as Error).message}`);
@@ -225,8 +301,17 @@ export function StreamCaptureView({
     setStatusMsg('Capture stopped.');
   };
 
+  const handleSnapshotNow = () => {
+    lastEquipKeyRef.current = '';
+    lastStatKeyRef.current = '';
+    setStatusMsg('Running immediate local OCR snapshot on current frame...');
+    controllerRef.current?.captureSnapshotNow();
+  };
+
   const handleDeviceStart = async () => {
     try {
+      lastEquipKeyRef.current = '';
+      lastStatKeyRef.current = '';
       await controllerRef.current?.startDeviceCapture(selectedDeviceId || undefined);
       setStreaming(true);
       setStatusMsg('Capture device stream active.');
@@ -238,18 +323,14 @@ export function StreamCaptureView({
   const handleFileUpload = async (file: File | undefined) => {
     if (!file || !controllerRef.current) return;
     try {
+      lastEquipKeyRef.current = '';
+      lastStatKeyRef.current = '';
       if (file.type.startsWith('video/') || /\.(mp4|webm|mkv)$/i.test(file.name)) {
         setStatusMsg(`Sampling local video clip "${file.name}" inside browser...`);
         await controllerRef.current.analyzeVideoFile(file, 8);
       } else {
-        setStatusMsg(`Analyzing screenshot "${file.name}" inside browser...`);
-        const img = await controllerRef.current.analyzeImageFile(file);
-        const canvas = canvasRef.current;
-        if (canvas) {
-          canvas.width = img.width;
-          canvas.height = img.height;
-          canvas.getContext('2d')?.putImageData(img, 0, 0);
-        }
+        setStatusMsg(`Analyzing screenshot "${file.name}" with local WASM OCR...`);
+        await controllerRef.current.analyzeImageFile(file);
       }
     } catch (err) {
       setStatusMsg(`File parse error: ${(err as Error).message}`);
@@ -371,9 +452,19 @@ export function StreamCaptureView({
             Tier 1: Share Game Window
           </button>
           {streaming && (
-            <button id="btn-stop-share" type="button" className="btn" onClick={handleStopShare}>
-              Stop Capture
-            </button>
+            <>
+              <button
+                id="btn-snapshot-now"
+                type="button"
+                className="btn"
+                onClick={handleSnapshotNow}
+              >
+                Capture Frame Now
+              </button>
+              <button id="btn-stop-share" type="button" className="btn" onClick={handleStopShare}>
+                Stop Capture
+              </button>
+            </>
           )}
 
           <label className="btn" htmlFor="input-offline-file">
@@ -454,10 +545,33 @@ export function StreamCaptureView({
             <h2 className="panel-title">Local Frame Preview &amp; ROI Overlay</h2>
             <span className="mono" style={{ fontSize: '11.5px', color: 'var(--ink-secondary)' }}>
               {telemetryMeta.fps} FPS · Δ {telemetryMeta.diff.toFixed(1)} ·{' '}
-              {telemetryMeta.elapsedMs.toFixed(1)} ms · {telemetryMeta.regions} ROI(s)
+              {telemetryMeta.elapsedMs.toFixed(1)} ms · {telemetryMeta.regions} ROI(s) · OCR{' '}
+              {telemetryMeta.ocrStatus}
             </span>
           </div>
           <canvas ref={canvasRef} className="preview-canvas" />
+          <details style={{ marginTop: '8px', fontSize: '11.5px', color: 'var(--ink-muted)' }}>
+            <summary style={{ cursor: 'pointer' }}>
+              OCR Diagnostics (WASM: {telemetryMeta.ocrStatus} · Green = Equip, Cyan = Stat)
+            </summary>
+            {lastRawLines.length === 0 ? (
+              <div style={{ marginTop: '6px' }}>No OCR lines extracted yet.</div>
+            ) : (
+              <pre
+                className="mono"
+                style={{
+                  marginTop: '6px',
+                  whiteSpace: 'pre-wrap',
+                  maxHeight: '140px',
+                  overflowY: 'auto',
+                  fontSize: '11px',
+                  color: 'var(--ink-secondary)',
+                }}
+              >
+                {lastRawLines.join('\n')}
+              </pre>
+            )}
+          </details>
         </section>
 
         {/* Confidence Review Queue */}

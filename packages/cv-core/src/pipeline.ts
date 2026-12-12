@@ -8,6 +8,7 @@ import {
   classifyPotentialTier,
   countHeaderStars,
   detectExpiryBanner,
+  detectIconBoxJewelSockets,
 } from './channels.ts';
 import {
   parseStatWindowFromLines,
@@ -16,7 +17,10 @@ import {
 import { detectTooltipRegions } from './roi.ts';
 import type {
   CvFrameResult,
+  DetectedTooltip,
   OcrTextCallback,
+  ParsedStatWindow,
+  ParsedTooltipItem,
   Rect,
   RgbaFrame,
 } from './types.ts';
@@ -26,72 +30,252 @@ export interface AnalyzeFrameOptions {
   readonly knownDpiScale?: number;
 }
 
-export async function analyzeFrame(
-  frame: RgbaFrame,
-  options: AnalyzeFrameOptions = {},
-): Promise<CvFrameResult> {
-  const t0 = performance.now();
-  const detectedRegions = detectTooltipRegions(frame);
+function findPotentialStartY(frame: RgbaFrame, r: Rect): number {
+  const { width: w, data } = frame;
+  const x0 = r.x + Math.round(r.width * 0.03);
+  const x1 = r.x + Math.round(r.width * 0.14);
+  const yStart = r.y + Math.floor(r.height * 0.48);
+  const yEnd = r.y + r.height - 6;
 
-  if (detectedRegions.length === 0) {
-    return {
-      detectedRegions: [],
-      elapsedMs: performance.now() - t0,
-    };
+  // Look for bright colored L/U/E/R potential cube badge on the left edge
+  for (let y = yStart; y < yEnd; y++) {
+    let badgeHits = 0;
+    const rowOff = y * w;
+    for (let x = x0; x <= x1; x++) {
+      const idx = (rowOff + x) * 4;
+      const red = data[idx]!;
+      const green = data[idx + 1]!;
+      const blue = data[idx + 2]!;
+      const isLegGreen = green >= 175 && green - red >= 40 && blue <= 120;
+      const isUniqGold = red >= 190 && green >= 150 && blue <= 95 && red - blue >= 95;
+      const isEpicPurp = red >= 130 && blue >= 170 && green <= 110;
+      const isRareBlue = blue >= 180 && green >= 120 && red <= 100;
+      if (isLegGreen || isUniqGold || isEpicPurp || isRareBlue) {
+        badgeHits++;
+      }
+    }
+    if (badgeHits >= 3) {
+      return Math.max(yStart, y - 5);
+    }
   }
 
-  const primary = detectedRegions[0]!;
-  const r = primary.rect;
-  const k = options.knownDpiScale ?? primary.dpiScale;
+  return r.y + Math.floor(r.height * 0.72);
+}
 
-  if (primary.kind === 'stat_window') {
-    const leftRect: Rect = {
-      x: r.x,
-      y: r.y,
-      width: Math.floor(r.width * 0.52),
-      height: r.height,
-    };
-    const rightRect: Rect = {
-      x: r.x + Math.floor(r.width * 0.48),
-      y: r.y,
-      width: Math.ceil(r.width * 0.52),
-      height: r.height,
-    };
+async function analyzeStatWindowRegion(
+  frame: RgbaFrame,
+  region: DetectedTooltip,
+  options: AnalyzeFrameOptions,
+): Promise<ParsedStatWindow> {
+  const r = region.rect;
+  const k = options.knownDpiScale ?? region.dpiScale;
 
-    const fullHeaderRect: Rect = {
+  if (region.style === 'gms_v272' && options.ocrFallback) {
+    const cp = region.auxRects?.cpBarRect ?? {
+      x: r.x + Math.round(r.width * 0.03),
+      y: r.y + Math.floor(r.height * 0.08),
+      width: Math.round(r.width * 0.94),
+      height: Math.floor(r.height * 0.09),
+    };
+    const cpBottom = cp.y + cp.height;
+    // Stay strictly inside border seams (skip outer frame, 1px dark horizontal seams, and right scrollbar)
+    const innerL = cp.x + Math.max(2, Math.round(cp.width * 0.008));
+    const innerR = cp.x + cp.width - Math.max(4, Math.round(cp.width * 0.038));
+    const midX = Math.floor((innerL + innerR) / 2);
+    const leftW = midX - innerL;
+    const rightW = innerR - midX;
+
+    const mainY = cpBottom + Math.max(4, Math.round(cp.height * 0.22));
+    const mainH = Math.max(22, Math.floor(cp.width * 0.16));
+    const combatY = cpBottom + Math.max(7, Math.floor(cp.width * 0.2));
+    const combatH = Math.max(40, Math.floor(cp.width * 0.395));
+
+    const batch: Array<Promise<readonly string[]> | readonly string[]> = [
+      options.ocrFallback(cp, 'combat_power'),
+      options.ocrFallback(
+        { x: innerL, y: mainY, width: leftW, height: mainH },
+        'stat_main',
+      ),
+      options.ocrFallback(
+        { x: midX, y: mainY, width: rightW, height: mainH },
+        'stat_main',
+      ),
+      options.ocrFallback(
+        { x: innerL, y: combatY, width: leftW, height: combatH },
+        'stat_combat',
+      ),
+      options.ocrFallback(
+        { x: midX, y: combatY, width: rightW, height: combatH },
+        'stat_combat',
+      ),
+    ];
+
+    if (region.auxRects?.charInfoRect) {
+      batch.push(
+        options.ocrFallback(
+          {
+            x: cp.x + Math.round(cp.width * 0.042),
+            y: cp.y - Math.round(cp.width * 0.512),
+            width: Math.round(cp.width * 0.23),
+            height: Math.max(9, Math.round(cp.width * 0.042)),
+          },
+          'char_info',
+        ),
+      );
+      batch.push(
+        options.ocrFallback(
+          {
+            x: cp.x + Math.round(cp.width * 0.42),
+            y: cp.y - Math.round(cp.width * 0.525),
+            width: Math.round(cp.width * 0.16),
+            height: Math.max(8, Math.round(cp.width * 0.036)),
+          },
+          'char_info',
+        ),
+      );
+    }
+
+    const parts = await Promise.all(batch);
+    const allLines = parts.flat();
+    return parseStatWindowFromLines(allLines);
+  }
+
+  // Synthetic golden Stat Window path
+  const leftRect: Rect = {
+    x: r.x,
+    y: r.y,
+    width: Math.floor(r.width * 0.52),
+    height: r.height,
+  };
+  const rightRect: Rect = {
+    x: r.x + Math.floor(r.width * 0.48),
+    y: r.y,
+    width: Math.ceil(r.width * 0.52),
+    height: r.height,
+  };
+  const fullHeaderRect: Rect = {
+    x: r.x,
+    y: r.y,
+    width: r.width,
+    height: Math.floor(r.height * 0.3),
+  };
+
+  const headerLines = recognizeBitmapTextLines(frame, fullHeaderRect, DEFAULT_TEXT_MASK, k);
+  const leftLines = recognizeBitmapTextLines(
+    frame,
+    { ...leftRect, y: r.y + Math.floor(r.height * 0.28), height: Math.ceil(r.height * 0.72) },
+    DEFAULT_TEXT_MASK,
+    k,
+  );
+  const rightLines = recognizeBitmapTextLines(
+    frame,
+    { ...rightRect, y: r.y + Math.floor(r.height * 0.28), height: Math.ceil(r.height * 0.72) },
+    DEFAULT_TEXT_MASK,
+    k,
+  );
+
+  let allLines = [...headerLines, ...leftLines, ...rightLines];
+  if (allLines.length < 3 && options.ocrFallback) {
+    allLines = [...(await options.ocrFallback(r, 'stat_window'))];
+  }
+
+  return parseStatWindowFromLines(allLines);
+}
+
+async function analyzeTooltipRegion(
+  frame: RgbaFrame,
+  region: DetectedTooltip,
+  options: AnalyzeFrameOptions,
+): Promise<ParsedTooltipItem> {
+  const r = region.rect;
+  const k = options.knownDpiScale ?? region.dpiScale;
+
+  if (region.style === 'gms_v272') {
+    const padX = Math.max(2, Math.round(r.width * 0.015));
+    const innerX = r.x + padX;
+    const innerW = Math.max(20, r.width - padX * 2);
+
+    const starRect: Rect = {
       x: r.x,
       y: r.y,
       width: r.width,
-      height: Math.floor(r.height * 0.3),
+      height: Math.max(14, Math.round(r.width * 0.14)),
     };
-    const headerLines = recognizeBitmapTextLines(frame, fullHeaderRect, DEFAULT_TEXT_MASK, k);
-    const leftLines = recognizeBitmapTextLines(
-      frame,
-      { ...leftRect, y: r.y + Math.floor(r.height * 0.28), height: Math.ceil(r.height * 0.72) },
-      DEFAULT_TEXT_MASK,
-      k,
-    );
-    const rightLines = recognizeBitmapTextLines(
-      frame,
-      { ...rightRect, y: r.y + Math.floor(r.height * 0.28), height: Math.ceil(r.height * 0.72) },
-      DEFAULT_TEXT_MASK,
-      k,
-    );
+    const titleStart = r.y + Math.round(r.width * 0.095);
+    const iconBox = region.auxRects?.iconBoxRect;
+    const titleEnd = iconBox
+      ? Math.max(titleStart + 14, iconBox.y - 2)
+      : r.y + Math.round(r.width * 0.34);
 
-    let allLines = [...headerLines, ...leftLines, ...rightLines];
-    if (allLines.length < 3 && options.ocrFallback) {
-      allLines = [...(await options.ocrFallback(r, 'stat_window'))];
+    const titleRect: Rect = {
+      x: innerX,
+      y: titleStart,
+      width: innerW,
+      height: Math.max(18, titleEnd - titleStart),
+    };
+
+    const bodyStart = iconBox
+      ? iconBox.y + iconBox.height + 2
+      : r.y + Math.round(r.width * 0.56);
+    const potStart = Math.max(bodyStart + 20, findPotentialStartY(frame, r));
+    const bodyRect: Rect = {
+      x: innerX,
+      y: bodyStart,
+      width: innerW,
+      height: Math.max(24, potStart - bodyStart),
+    };
+    const potRect: Rect = {
+      x: innerX,
+      y: potStart,
+      width: innerW,
+      height: Math.max(20, r.y + r.height - potStart - 2),
+    };
+    const footerRect: Rect = {
+      x: r.x,
+      y: r.y + Math.floor(r.height * 0.89),
+      width: r.width,
+      height: Math.floor(r.height * 0.11),
+    };
+
+    const starRes = countHeaderStars(frame, starRect, k);
+    const potTierRes = classifyPotentialTier(frame, potRect);
+    const expiryRes = detectExpiryBanner(frame, footerRect);
+    const jewelSockets = iconBox
+      ? detectIconBoxJewelSockets(frame, iconBox)
+      : [];
+
+    let titleLines: readonly string[] = [];
+    let bodyLines: readonly string[] = [];
+    let potentialLinesRaw: readonly string[] = [];
+
+    if (options.ocrFallback) {
+      [titleLines, bodyLines, potentialLinesRaw] = await Promise.all([
+        options.ocrFallback(titleRect, 'title'),
+        options.ocrFallback(bodyRect, 'body'),
+        options.ocrFallback(potRect, 'potential'),
+      ]);
+    } else {
+      titleLines = recognizeBitmapTextLines(frame, titleRect, DEFAULT_TEXT_MASK, k);
+      bodyLines = recognizeBitmapTextLines(frame, bodyRect, DEFAULT_TEXT_MASK, k);
+      potentialLinesRaw = recognizeBitmapTextLines(frame, potRect, DEFAULT_TEXT_MASK, k);
     }
 
-    const statWindow = parseStatWindowFromLines(allLines);
-    return {
-      detectedRegions,
-      statWindow,
-      elapsedMs: performance.now() - t0,
-    };
+    return parseTooltipFromLines({
+      titleLines,
+      bodyLines,
+      potentialLinesRaw,
+      purpleSkillLines: [],
+      stars: starRes.stars,
+      starsConfidence: starRes.confidence,
+      potentialTier: potTierRes.tier,
+      potentialTierConfidence: potTierRes.confidence,
+      jewelSockets,
+      hasExpiryBanner: expiryRes.hasExpiryWarning,
+      expiryLines: [],
+    });
   }
 
-  // Equipment tooltip decomposition
+  // Synthetic golden Equipment Tooltip path
   const starRect: Rect = {
     x: r.x,
     y: r.y,
@@ -168,7 +352,7 @@ export async function analyzeFrame(
     }
   }
 
-  const tooltip = parseTooltipFromLines({
+  return parseTooltipFromLines({
     titleLines,
     bodyLines,
     potentialLinesRaw,
@@ -181,10 +365,34 @@ export async function analyzeFrame(
     hasExpiryBanner: expiryRes.hasExpiryWarning,
     expiryLines,
   });
+}
+
+export async function analyzeFrame(
+  frame: RgbaFrame,
+  options: AnalyzeFrameOptions = {},
+): Promise<CvFrameResult> {
+  const t0 = performance.now();
+  const detectedRegions = detectTooltipRegions(frame);
+
+  if (detectedRegions.length === 0) {
+    return {
+      detectedRegions: [],
+      elapsedMs: performance.now() - t0,
+    };
+  }
+
+  const equipRegion = detectedRegions.find((reg) => reg.kind === 'equipment');
+  const statRegion = detectedRegions.find((reg) => reg.kind === 'stat_window');
+
+  const [tooltip, statWindow] = await Promise.all([
+    equipRegion ? analyzeTooltipRegion(frame, equipRegion, options) : undefined,
+    statRegion ? analyzeStatWindowRegion(frame, statRegion, options) : undefined,
+  ]);
 
   return {
     detectedRegions,
     tooltip,
+    statWindow,
     elapsedMs: performance.now() - t0,
   };
 }

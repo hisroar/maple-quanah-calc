@@ -11,6 +11,7 @@ export {
   countHeaderStars,
   classifyPotentialTier,
   classifyJewelSockets,
+  detectIconBoxJewelSockets,
   detectExpiryBanner,
 } from './channels.ts';
 export {

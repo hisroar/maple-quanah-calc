@@ -1,7 +1,7 @@
 import {
+  CLASS_REGISTRY,
   QUANAH_EQUIP_SKILLS,
   type EquipSlot,
-  type JewelColor,
   type PotentialTier,
   type QuanahEquipSkillId,
 } from '@maple-opt/rate-data';
@@ -149,8 +149,8 @@ export function matchQuanahSkillName(
 ): { readonly skillId: QuanahEquipSkillId; readonly confidence: number } | null {
   const norm = rawText
     .toLowerCase()
+    .replace(/(?:skill\s*)?lv\.?\s*[+\-«*~]*\d*/gi, '')
     .replace(/\s+/g, ' ')
-    .replace(/lv\.?\s*\d+/gi, '')
     .trim();
   if (norm.length < 4) return null;
 
@@ -172,7 +172,11 @@ export function matchQuanahSkillName(
     }
   }
 
-  if (bestId && bestScore >= 0.58) {
+  // Slightly looser match only when string carries explicit skill prefix/keywords
+  const looksLikeSkillLine =
+    /hologram|enhancement|dimensional|white\s*hole|^\s*\[/i.test(norm);
+  const threshold = looksLikeSkillLine ? 0.48 : 0.58;
+  if (bestId && bestScore >= threshold) {
     return { skillId: bestId, confidence: bestScore };
   }
   return null;
@@ -220,7 +224,6 @@ function generateSingleHomoglyphVariants(raw: string): string[] {
     if (fix) {
       out.add(raw.slice(0, i) + fix + raw.slice(i + 1));
     }
-    // Also tolerate single OCR digit confusion 0<->8 or 5<->6
     if (ch === '8') out.add(`${raw.slice(0, i)}0${raw.slice(i + 1)}`);
     if (ch === '0') out.add(`${raw.slice(0, i)}8${raw.slice(i + 1)}`);
     if (ch === '5') out.add(`${raw.slice(0, i)}6${raw.slice(i + 1)}`);
@@ -234,7 +237,7 @@ export function parseStatLineWithChecksum(
 ): StatLineChecksumResult | null {
   const norm = rawLine.replace(/,/g, '').trim();
   const match = norm.match(
-    /^(STR|DEX|INT|LUK|Max HP|HP|Attack Power|Magic ATT|ATT|MATT|A[lI1]{2}\s*Stats)\s*:\s*\+?([0-9OolISZB]+)(%?)(?:\s*\(\s*\+?([0-9OolISZB]+%?)(?:\s*\+?([0-9OolISZB]+))?(?:\s*\+?([0-9OolISZB]+))?\s*\))?/i,
+    /^(STR|DEX|INT|LUK|Max HP|HP|Attack Power|Magic ATT|ATT|MATT|A[lI1]{2}\s*Stats)\s*:?\s*\+?([0-9OolISZB]+)(%?)(?:\s*\(\s*\+?([0-9OolISZB]+%?)(?:\s*\+?([0-9OolISZB]+%?))?(?:\s*\+?([0-9OolISZB]+))?\s*\))?/i,
   );
   if (!match) return null;
 
@@ -257,12 +260,17 @@ export function parseStatLineWithChecksum(
 
   if (isPct || !p1) {
     const val = sanitizeIntToken(rawTotal);
+    const flameVal = p2
+      ? sanitizeIntToken(p2)
+      : p1
+        ? sanitizeIntToken(p1)
+        : 0;
     return {
       statKey,
       total: val,
       base: p1 ? 0 : val,
       sf: 0,
-      flame: p1 ? sanitizeIntToken(p1) : 0,
+      flame: flameVal,
       confidence: 0.96,
       repaired: false,
       checksumFailed: false,
@@ -276,7 +284,6 @@ export function parseStatLineWithChecksum(
   const hadPreCleanFix = /[OolISZB|]/.test(`${rawTotal}${p1}${p2 ?? ''}${p3 ?? ''}`);
 
   // Format A: (base +sf +flame) => 3 numbers
-  // Format B: (+sf +flame) => 2 numbers, total = base + sf + flame where base >= 0, or if neither has '+' check exact sum
   if (p3) {
     if (rawTotalClean === v1 + v2 + v3) {
       return {
@@ -291,7 +298,6 @@ export function parseStatLineWithChecksum(
       };
     }
 
-    // Attempt deterministic single-char repair across total or parts
     for (const tv of generateSingleHomoglyphVariants(rawTotal)) {
       const tNum = Number.parseInt(tv, 10);
       if (!Number.isFinite(tNum)) continue;
@@ -366,7 +372,34 @@ export function parseStatLineWithChecksum(
     };
   }
 
-  // 2-part parenthetical: total = base + p1 + p2 if rawTotal >= p1 + p2, or simple total = v1 + v2
+  // Format B: 2-part parenthetical.
+  // Case B1: Real GMS (base +sf), e.g., Attack Power +85 (10 +75) or INT +65 (0 +65)
+  if (rawTotalClean === v1 + v2) {
+    if (v1 === 0) {
+      return {
+        statKey,
+        total: rawTotalClean,
+        base: 0,
+        sf: 0,
+        flame: v2,
+        confidence: hadPreCleanFix ? 0.9 : 0.97,
+        repaired: hadPreCleanFix,
+        checksumFailed: false,
+      };
+    }
+    return {
+      statKey,
+      total: rawTotalClean,
+      base: v1,
+      sf: v2,
+      flame: 0,
+      confidence: hadPreCleanFix ? 0.9 : 0.97,
+      repaired: hadPreCleanFix,
+      checksumFailed: false,
+    };
+  }
+
+  // Case B2: Implicit base, total = base + p1(sf) + p2(flame)
   const baseDerived = Math.max(0, rawTotalClean - (v1 + v2));
   return {
     statKey,
@@ -389,22 +422,27 @@ export function parsePotentialLines(
   const maxMainPct = highLv ? 13 : 12;
 
   for (const raw of rawLines) {
-    const line = raw.trim();
-    if (!line || line.startsWith('[')) continue;
+    const trimmed = raw.trim();
+    if (/^(?:Bonus\s*Potential|Soul\s*:|Grants\s+)/i.test(trimmed)) {
+      break;
+    }
+    // Strip yellow/green bullet prefix OCR artifacts while preserving content
+    const line = trimmed.replace(/^[*•·▪\-o©®+]+\s*/i, '').trim();
+    if (!line || line.startsWith('[') || /^Potential\b/i.test(line)) continue;
 
     let entry: PotentialLineEntry | null = null;
-    const critDmg = line.match(/Critical Damage\s*\+?(\d+)%/i);
+    const critDmg = line.match(/Critical Damage\s*:?\s*\+?(\d+)%/i);
     const cdr = line.match(/Cooldown.*?-\s*(\d+)\s*s/i);
-    const boss = line.match(/Boss.*?Damage\s*\+?(\d+)%/i);
-    const ied = line.match(/(?:Ignore.*?Defense|IED)\s*\+?(\d+)%/i);
-    const matt = line.match(/Magic ATT\s*\+?(\d+)%/i);
-    const att = !matt ? line.match(/ATT\s*\+?(\d+)%/i) : null;
-    const dmg = !boss ? line.match(/Damage\s*\+?(\d+)%/i) : null;
-    const all = line.match(/All Stats?\s*\+?(\d+)%/i);
-    const meso = line.match(/Mesos? Obtained\s*\+?(\d+)%/i);
-    const drop = line.match(/(?:Item Drop Rate|Drop)\s*\+?(\d+)%/i);
-    const critRate = line.match(/Critical Rate\s*\+?(\d+)%/i);
-    const mainStat = line.match(/(STR|DEX|INT|LUK|Max HP|HP)\s*\+?(\d+)%/i);
+    const boss = line.match(/Boss.*?Damage\s*:?\s*\+?(\d+)%/i);
+    const ied = line.match(/(?:Ignore.*?Defense|IED)\s*:?\s*\+?(\d+)%/i);
+    const matt = line.match(/Magic ATT\s*:?\s*\+?(\d+)%/i);
+    const att = !matt ? line.match(/(?:Attack\s*Power|ATT)\s*:?\s*\+?(\d+)%/i) : null;
+    const dmg = !boss ? line.match(/Damage\s*:?\s*\+?(\d+)%/i) : null;
+    const all = line.match(/All Stats?\s*:?\s*\+?(\d+)%/i);
+    const meso = line.match(/Mesos? Obtained\s*:?\s*\+?(\d+)%/i);
+    const drop = line.match(/(?:Item Drop Rate|Drop)\s*:?\s*\+?(\d+)%/i);
+    const critRate = line.match(/Critical Rate\s*:?\s*\+?(\d+)%/i);
+    const mainStat = line.match(/(STR|DEX|INT|LUK|Max HP|HP)\s*:?\s*\+?(\d+)%/i);
 
     if (critDmg) {
       entry = { statKind: 'critDmgPct', value: Number(critDmg[1]), label: line };
@@ -445,7 +483,6 @@ export function parsePotentialLines(
     }
 
     if (entry) {
-      // Validate level-tier plausibility
       const plausible =
         entry.statKind === 'critDmgPct'
           ? entry.value === 8
@@ -467,8 +504,7 @@ export function parsePotentialLines(
   return results;
 }
 
-export function inferEquipSlot(name: string, lines: readonly string[]): EquipSlot | 'unknown' {
-  const hay = `${name} ${lines.join(' ')}`.toLowerCase();
+function matchSlotText(hay: string): EquipSlot | 'unknown' {
   if (/\b(gram|sabre|soul shooter|sword|staff|wand|claw|dagger|bow|weapon)\b/.test(hay)) {
     return 'weapon';
   }
@@ -496,6 +532,46 @@ export function inferEquipSlot(name: string, lines: readonly string[]): EquipSlo
   return 'unknown';
 }
 
+export function inferEquipSlot(name: string, lines: readonly string[]): EquipSlot | 'unknown' {
+  const fromName = matchSlotText(name.toLowerCase());
+  if (fromName !== 'unknown') return fromName;
+  return matchSlotText(lines.join(' ').toLowerCase());
+}
+
+function pickTooltipTitle(titleLines: readonly string[]): string {
+  for (const raw of titleLines) {
+    const clean = raw.trim();
+    if (!clean) continue;
+    if (
+      /^(?:Heroic|Interactive|Duration|Combat Power|Currently Equipped|Untradable|Can't Extend)/i.test(
+        clean,
+      )
+    ) {
+      continue;
+    }
+    return clean;
+  }
+  return titleLines[0] ?? 'Unknown Equipment';
+}
+
+function stitchWrappedSkillLines(lines: readonly string[]): string[] {
+  const out: string[] = [];
+  for (const raw of lines) {
+    const t = raw.trim();
+    if (!t) continue;
+    if (
+      out.length > 0 &&
+      /^(?:skill\s*)?lv\.?\s*[+\-«*~]?\d+/i.test(t) &&
+      !/hologram|dimensional|white\s*hole/i.test(t)
+    ) {
+      out[out.length - 1] = `${out[out.length - 1]} ${t}`;
+    } else {
+      out.push(t);
+    }
+  }
+  return out;
+}
+
 export function parseTooltipFromLines(params: {
   readonly titleLines: readonly string[];
   readonly bodyLines: readonly string[];
@@ -509,16 +585,19 @@ export function parseTooltipFromLines(params: {
   readonly hasExpiryBanner: boolean;
   readonly expiryLines?: readonly string[];
 }): ParsedTooltipItem {
-  const title = params.titleLines[0] ?? 'Unknown Equipment';
+  const title = pickTooltipTitle(params.titleLines);
   let itemLevel = 200;
   let lvConf = 0.8;
 
   for (const l of [...params.titleLines, ...params.bodyLines]) {
-    const m = l.match(/(?:Req\s*Lev|Lv)\s*:?\s*(\d+)/i);
+    const m = l.match(/(?:Required\s*Level\s*|Req\s*Lev\s*)?(?:Lv\.?)\s*:?\s*(\d+)/i);
     if (m) {
-      itemLevel = Number.parseInt(m[1]!, 10);
-      lvConf = 0.98;
-      break;
+      const lv = Number.parseInt(m[1]!, 10);
+      if (lv >= 10 && lv <= 300) {
+        itemLevel = lv;
+        lvConf = 0.98;
+        break;
+      }
     }
   }
 
@@ -527,6 +606,7 @@ export function parseTooltipFromLines(params: {
   const sfStat: Record<string, number> = {};
   const flameStat: Record<string, number> = {};
   let flameAllStatPct = 0;
+  let flameBossDmgPct = 0;
   let baseAttack = 0;
   let sfAttack = 0;
   let flameAttack = 0;
@@ -534,6 +614,12 @@ export function parseTooltipFromLines(params: {
   let checksumRepairs = 0;
 
   for (const line of params.bodyLines) {
+    const bossM = line.match(/Boss\s*Damage\s*:?\s*\+?(\d+)%/i);
+    if (bossM) {
+      flameBossDmgPct = Math.max(flameBossDmgPct, Number(bossM[1]));
+      continue;
+    }
+
     const res = parseStatLineWithChecksum(line);
     if (!res) continue;
     if (res.repaired) checksumRepairs++;
@@ -553,28 +639,62 @@ export function parseTooltipFromLines(params: {
     }
   }
 
+  // Extract explicit Potential tier from text header if present
+  let resolvedPotTier = params.potentialTier;
+  let resolvedPotTierConf = params.potentialTierConfidence;
+  for (const line of params.potentialLinesRaw) {
+    const pm = line.match(/Potential\s*:?\s*(Legendary|Unique|Epic|Rare)/i);
+    if (pm) {
+      resolvedPotTier = pm[1]!.toLowerCase() as PotentialTier;
+      resolvedPotTierConf = 0.98;
+      break;
+    }
+  }
+
   const potentialLines = parsePotentialLines(params.potentialLinesRaw, itemLevel);
+
+  // Match Quanah equip skills in both dedicated purple band and body text
   const equipSkills: ConfidenceField<QuanahEquipSkillId>[] = [];
-  for (const rawSk of params.purpleSkillLines) {
+  const seenSkills = new Set<QuanahEquipSkillId>();
+  const skillCandidates = [
+    ...stitchWrappedSkillLines(params.purpleSkillLines),
+    ...stitchWrappedSkillLines(params.bodyLines),
+  ];
+  for (const rawSk of skillCandidates) {
     const m = matchQuanahSkillName(rawSk);
-    if (m) {
+    if (m && !seenSkills.has(m.skillId)) {
+      seenSkills.add(m.skillId);
       equipSkills.push(makeConfidenceField(m.skillId, m.confidence));
     }
   }
 
+  // Only keep jewel sockets if slot can hold jewels AND shows chromatic gems or "Jewel Stats" text
+  const canHoldJewels = !['weapon', 'secondary', 'emblem', 'heart', 'pocket'].includes(
+    slot,
+  );
+  const hasJewelText = params.bodyLines.some((l) => /jewel/i.test(l));
+  const hasChromaticSocket = params.jewelSockets.some(
+    (s) => s.color !== 'locked' && s.color !== 'gray',
+  );
+  const resolvedJewelSockets =
+    hasJewelText || (canHoldJewels && hasChromaticSocket) ? params.jewelSockets : [];
+
+  // Permanent Quanah Libae items show an event Duration date; only [Hologram] titles
+  // or non-Libae red expiry banners mark temporary Hologram gear.
   const isTemp =
-    params.hasExpiryBanner || title.trim().startsWith('[Hologram]');
+    /^\s*\[Hologram\]/i.test(title) ||
+    (params.hasExpiryBanner && !/\blibae\b/i.test(title));
   const expiryText =
     params.expiryLines && params.expiryLines.length > 0
       ? params.expiryLines.join(' ')
-      : params.hasExpiryBanner
+      : isTemp && params.hasExpiryBanner
         ? 'Temporary Expiry Detected'
         : undefined;
 
   const scores = [
     params.starsConfidence,
     lvConf,
-    params.potentialTierConfidence,
+    resolvedPotTierConf,
     checksumFailures > 0 ? 0.55 : checksumRepairs > 0 ? 0.9 : 0.98,
     slot === 'unknown' ? 0.65 : 0.97,
   ];
@@ -590,16 +710,14 @@ export function parseTooltipFromLines(params: {
     sfStat: sfStat as StatMap,
     flameStat: flameStat as StatMap,
     flameAllStatPct: flameAllStatPct > 0 ? flameAllStatPct : undefined,
+    flameBossDmgPct: flameBossDmgPct > 0 ? flameBossDmgPct : undefined,
     baseAttack,
     sfAttack,
     flameAttack,
-    potentialTier: makeConfidenceField(
-      params.potentialTier,
-      params.potentialTierConfidence,
-    ),
+    potentialTier: makeConfidenceField(resolvedPotTier, resolvedPotTierConf),
     potentialLines,
     equipSkills,
-    jewelSockets: params.jewelSockets,
+    jewelSockets: resolvedJewelSockets,
     isTemporary: makeConfidenceField(isTemp, isTemp ? 0.98 : 0.96),
     expiryText,
     checksumFailures,
@@ -614,10 +732,32 @@ export function parseTooltipFromLines(params: {
   };
 }
 
+function matchClassNameFromText(lines: readonly string[]): string | undefined {
+  for (const raw of lines) {
+    const clsM = raw.match(/Class\s*:?\s*([A-Za-z ]+?)(?=\s+Lv|\s+Level|\s*$)/i);
+    if (clsM) return clsM[1]!.trim();
+  }
+  const joined = lines.join(' ').toLowerCase();
+  for (const profile of Object.values(CLASS_REGISTRY)) {
+    const nameLower = profile.name.toLowerCase();
+    if (joined.includes(nameLower)) {
+      return profile.name;
+    }
+    const firstWord = nameLower.split(' ')[0]!;
+    if (firstWord.length >= 4 && joined.includes(firstWord)) {
+      return profile.name;
+    }
+  }
+  if (/(?:frail|erei|ere1|erel)\s*ligh?t/i.test(joined)) {
+    return 'Erel Light';
+  }
+  return undefined;
+}
+
 export function parseStatWindowFromLines(
   lines: readonly string[],
 ): ParsedStatWindow {
-  let className: string | undefined;
+  const className = matchClassNameFromText(lines);
   let level: number | undefined;
   let combatPower: number | undefined;
   let str: number | undefined;
@@ -633,44 +773,54 @@ export function parseStatWindowFromLines(
 
   for (const raw of lines) {
     const l = raw.replace(/,/g, '').replace(/\s*\.\s*/g, '.').trim();
-    const clsM = l.match(/Class\s*:\s*([A-Za-z ]+?)(?=\s+Level|\s*$)/i);
-    if (clsM) className = clsM[1]!.trim();
 
-    const lvM = l.match(/Level\s*:\s*(\d+)/i);
-    if (lvM) level = Number.parseInt(lvM[1]!, 10);
+    const lvM = l.match(/(?:Level|Lv\.?)\s*:?\s*(\d+)/i);
+    if (lvM) {
+      const lv = Number.parseInt(lvM[1]!, 10);
+      if (lv >= 100 && lv <= 300) level = lv;
+    }
 
-    const cpM = l.match(/Combat Power\s*:\s*(\d+)/i);
-    if (cpM) combatPower = Number.parseInt(cpM[1]!, 10);
+    const cpM = l.match(
+      /(?:Comb?[aeo]?[tl]\s*Pow\w*|Com[ae]?[l1]\s*Pow\w*|Power)\s*:?\s*[*^+~©»\s]*([0-9][0-9\s]{4,})/i,
+    );
+    if (cpM) {
+      const n = Number.parseInt(cpM[1]!.replace(/\s+/g, ''), 10);
+      if (Number.isFinite(n)) combatPower = n;
+    }
 
-    const strM = l.match(/\bSTR\s*:\s*(\d+)/i);
+    const strM = l.match(/\bSTR\s*:?\s*[*^+~©»£\s]*(\d+)/i);
     if (strM) str = Number.parseInt(strM[1]!, 10);
 
-    const dexM = l.match(/\bDEX\s*:\s*(\d+)/i);
+    const dexM = l.match(/\bDEX\s*:?\s*[*^+~©»\s]*(\d+)/i);
     if (dexM) dex = Number.parseInt(dexM[1]!, 10);
 
-    const intM = l.match(/\bINT\s*:\s*(\d+)/i);
+    const intM = l.match(/\bINT\s*:?\s*[*^+~©»\s]*(\d+)/i);
     if (intM) intStat = Number.parseInt(intM[1]!, 10);
 
-    const lukM = l.match(/\bLUK\s*:\s*(\d+)/i);
+    const lukM = l.match(/\bLUK\s*:?\s*[*^+~©»\s]*(\d+)/i);
     if (lukM) luk = Number.parseInt(lukM[1]!, 10);
 
-    const attM = l.match(/\b(?:ATT|MATT)\s*:\s*(\d+)/i);
+    const attM = !/MAGIC/i.test(l)
+      ? l.match(/\b(?:ATTACK\s*POWER|ATT)\s*:?\s*[*^+~©»«\s]*(\d+)/i)
+      : null;
     if (attM) attack = Number.parseInt(attM[1]!, 10);
 
-    const bossM = l.match(/Boss Damage\s*:\s*([0-9.]+)%/i);
+    const bossM = l.match(/Boss\s*Damage\s*:?\s*[*^+~©»\s]*([0-9.]+)%?/i);
     if (bossM) bossDamagePct = Number.parseFloat(bossM[1]!);
 
     const dmgM =
-      !bossM && !/Critical/i.test(l) ? l.match(/\bDamage\s*:\s*([0-9.]+)%/i) : null;
+      !bossM && !/Critical|Final|Normal|Range|Status/i.test(l)
+        ? l.match(/\bDamage\s*:?\s*[*^+~©»\s]*([0-9.]+)%?/i)
+        : null;
     if (dmgM) damagePct = Number.parseFloat(dmgM[1]!);
 
-    const iedM = l.match(/Ignore DEF\s*:\s*([0-9.]+)%/i);
+    const iedM = l.match(/Ignore\s*(?:Defense|DEF)\s*:?\s*[*^+~©»\s]*([0-9.]+)%?/i);
     if (iedM) iedPct = Number.parseFloat(iedM[1]!);
 
-    const crM = l.match(/Critical Rate\s*:\s*([0-9.]+)%/i);
+    const crM = l.match(/Critical\s*Rate\s*:?\s*[*^+~©»\s]*([0-9.]+)%?/i);
     if (crM) critRatePct = Number.parseFloat(crM[1]!);
 
-    const cdM = l.match(/Critical Damage\s*:\s*([0-9.]+)%/i);
+    const cdM = l.match(/Critical\s*Damage\s*:?\s*[*^+~©»\s]*([0-9.]+)%?/i);
     if (cdM) critDamagePct = Number.parseFloat(cdM[1]!);
   }
 

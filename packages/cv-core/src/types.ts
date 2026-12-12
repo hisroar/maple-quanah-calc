@@ -33,11 +33,18 @@ export interface ConfidenceField<T> {
 }
 
 export type RegionKind = 'equipment' | 'stat_window' | 'jewels_tab';
+export type RegionStyle = 'gms_v272' | 'synthetic';
 
 export interface DetectedTooltip {
   readonly rect: Rect;
   readonly dpiScale: number;
   readonly kind: RegionKind;
+  readonly style?: RegionStyle;
+  readonly auxRects?: {
+    readonly cpBarRect?: Rect;
+    readonly charInfoRect?: Rect;
+    readonly iconBoxRect?: Rect;
+  };
 }
 
 export interface JewelSocketRead {
@@ -87,7 +94,16 @@ export interface CvFrameResult {
   readonly isStable?: boolean;
 }
 
-export type OcrHint = 'title' | 'potential' | 'body' | 'stat_window' | 'skills';
+export type OcrHint =
+  | 'title'
+  | 'potential'
+  | 'body'
+  | 'stat_window'
+  | 'skills'
+  | 'char_info'
+  | 'combat_power'
+  | 'stat_main'
+  | 'stat_combat';
 
 export type OcrTextCallback = (
   rect: Rect,

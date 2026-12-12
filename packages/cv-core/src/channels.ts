@@ -60,8 +60,9 @@ export function countHeaderStars(
   }
 
   const visited = new Uint8Array(rw * rh);
-  const minArea = Math.max(6, Math.floor(9 * dpiScale * dpiScale));
-  const maxArea = Math.floor(320 * dpiScale * dpiScale);
+  const effScale = Math.max(0.45, Math.min(2.2, rw / 310 || dpiScale));
+  const minArea = Math.max(5, Math.floor(9 * effScale * effScale));
+  const maxArea = Math.floor(320 * Math.max(1, dpiScale) * Math.max(1, dpiScale));
   const starCentersY: number[] = [];
 
   for (let y = 0; y < rh; y++) {
@@ -106,7 +107,7 @@ export function countHeaderStars(
       const bw = maxX - minX + 1;
       const bh = maxY - minY + 1;
       const aspect = bw / Math.max(1, bh);
-      if (area >= minArea && area <= maxArea && aspect >= 0.4 && aspect <= 2.2) {
+      if (area >= minArea && area <= maxArea && aspect >= 0.4 && aspect <= 2.4) {
         starCentersY.push(sumY / area);
       }
     }
@@ -118,7 +119,7 @@ export function countHeaderStars(
 
   starCentersY.sort((a, b) => a - b);
   let rows = 1;
-  const rowGapThreshold = 8 * dpiScale;
+  const rowGapThreshold = Math.max(4, 8 * effScale);
   for (let i = 1; i < starCentersY.length; i++) {
     if (starCentersY[i]! - starCentersY[i - 1]! > rowGapThreshold) {
       rows++;
@@ -159,7 +160,7 @@ export function classifyPotentialTier(
       const hsv = rgbToHsv(r, g, b);
       if (hsv.s < 0.35 || hsv.v < 0.35) continue;
 
-      if (hsv.h >= 85 && hsv.h <= 158) greenCount++;
+      if (hsv.h >= 78 && hsv.h <= 158) greenCount++;
       else if (hsv.h >= 30 && hsv.h <= 62) goldCount++;
       else if (hsv.h >= 260 && hsv.h <= 325) purpleCount++;
       else if (hsv.h >= 190 && hsv.h <= 245) blueCount++;
@@ -176,7 +177,7 @@ export function classifyPotentialTier(
 
   const top = candidates[0]!;
   const second = candidates[1]!;
-  if (top.count < 8) {
+  if (top.count < 4) {
     return { tier: 'none', confidence: 0.75 };
   }
   const margin = top.count / Math.max(1, top.count + second.count);
@@ -224,13 +225,13 @@ export function classifyJewelSockets(
         const hsv = rgbToHsv(r, g, b);
         totalSamples++;
 
-        if (hsv.s >= 0.35 && hsv.v >= 0.35) {
+        if (hsv.s >= 0.28 && hsv.v >= 0.35) {
           const bucket = Math.min(11, Math.floor(hsv.h / 30));
           hueBuckets[bucket] = 1;
           if (hsv.h < 28 || hsv.h >= 332) redCnt++;
-          else if (hsv.h >= 82 && hsv.h <= 165) greenCnt++;
-          else if (hsv.h >= 185 && hsv.h <= 255) blueCnt++;
-          else if (hsv.h >= 260 && hsv.h <= 330) purpleCnt++;
+          else if (hsv.h >= 82 && hsv.h <= 170) greenCnt++;
+          else if (hsv.h >= 180 && hsv.h <= 255) blueCnt++;
+          else if (hsv.h >= 260 && hsv.h <= 331) purpleCnt++;
         } else if (hsv.s < 0.22 && hsv.v >= 0.42) {
           graySilverCnt++;
         } else if (hsv.v < 0.32) {
@@ -245,19 +246,23 @@ export function classifyJewelSockets(
     }
 
     const maxChromatic = Math.max(redCnt, greenCnt, blueCnt, purpleCnt);
-    const minPrismRatio = totalSamples * 0.04;
+    const minPrismRatio = Math.max(1, totalSamples * 0.03);
 
-    if (
+    // Classic RGB rainbow OR GMS iridescent cyan + pink/magenta Prismatic pip
+    const isRainbowPrism =
       distinctHues >= 3 &&
       redCnt >= minPrismRatio &&
       greenCnt >= minPrismRatio &&
-      blueCnt >= minPrismRatio
-    ) {
+      blueCnt >= minPrismRatio;
+    const isIridescentPrism =
+      blueCnt >= minPrismRatio && purpleCnt + redCnt >= minPrismRatio;
+
+    if (isRainbowPrism || isIridescentPrism) {
       results.push({ index: i, color: 'prismatic', confidence: 0.98 });
       continue;
     }
 
-    if (maxChromatic >= Math.max(6, totalSamples * 0.12)) {
+    if (maxChromatic >= Math.max(3, totalSamples * 0.1)) {
       let color: JewelColor = 'red';
       if (greenCnt === maxChromatic) color = 'green';
       else if (blueCnt === maxChromatic) color = 'blue';
@@ -266,7 +271,7 @@ export function classifyJewelSockets(
       continue;
     }
 
-    if (graySilverCnt >= darkVoidCnt * 0.65 && graySilverCnt >= 6) {
+    if (graySilverCnt >= darkVoidCnt * 0.65 && graySilverCnt >= 4) {
       results.push({ index: i, color: 'gray', confidence: 0.94 });
     } else {
       results.push({ index: i, color: 'locked', confidence: 0.94 });
@@ -274,6 +279,26 @@ export function classifyJewelSockets(
   }
 
   return results;
+}
+
+/**
+ * Classifies the 3 small circular jewel pips arranged along the top strip of
+ * a GMS v.272 equipment tooltip's silver item icon box.
+ */
+export function detectIconBoxJewelSockets(
+  frame: RgbaFrame,
+  iconBoxRect: Rect,
+): readonly JewelSocketRead[] {
+  const pipSize = Math.max(5, Math.round(iconBoxRect.width * 0.19));
+  const pipY = iconBoxRect.y + Math.round(iconBoxRect.height * 0.05);
+  const centerFracs = [0.24, 0.49, 0.74] as const;
+  const pipRects: Rect[] = centerFracs.map((f) => ({
+    x: Math.round(iconBoxRect.x + iconBoxRect.width * f - pipSize / 2),
+    y: pipY,
+    width: pipSize,
+    height: pipSize,
+  }));
+  return classifyJewelSockets(frame, pipRects);
 }
 
 export function detectExpiryBanner(
