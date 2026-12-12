@@ -38,7 +38,13 @@ export function countHeaderStars(
   frame: RgbaFrame,
   headerRect: Rect,
   dpiScale = 1,
-): { readonly stars: number; readonly rows: number; readonly confidence: number } {
+): {
+  readonly stars: number;
+  readonly rows: number;
+  readonly confidence: number;
+  readonly minStarY?: number;
+  readonly maxStarY?: number;
+} {
   const rx = Math.max(0, Math.floor(headerRect.x));
   const ry = Math.max(0, Math.floor(headerRect.y));
   const rw = Math.min(frame.width - rx, Math.floor(headerRect.width));
@@ -64,6 +70,8 @@ export function countHeaderStars(
   const minArea = Math.max(5, Math.floor(9 * effScale * effScale));
   const maxArea = Math.floor(320 * Math.max(1, dpiScale) * Math.max(1, dpiScale));
   const starCentersY: number[] = [];
+  let minStarLocalY = Number.POSITIVE_INFINITY;
+  let maxStarLocalY = -1;
 
   for (let y = 0; y < rh; y++) {
     for (let x = 0; x < rw; x++) {
@@ -109,6 +117,8 @@ export function countHeaderStars(
       const aspect = bw / Math.max(1, bh);
       if (area >= minArea && area <= maxArea && aspect >= 0.4 && aspect <= 2.4) {
         starCentersY.push(sumY / area);
+        if (minY < minStarLocalY) minStarLocalY = minY;
+        if (maxY > maxStarLocalY) maxStarLocalY = maxY;
       }
     }
   }
@@ -128,7 +138,13 @@ export function countHeaderStars(
 
   const stars = Math.min(30, starCentersY.length);
   const confidence = stars > 0 ? 0.98 : 0.9;
-  return { stars, rows, confidence };
+  return {
+    stars,
+    rows,
+    confidence,
+    minStarY: ry + minStarLocalY,
+    maxStarY: ry + maxStarLocalY,
+  };
 }
 
 export function classifyPotentialTier(

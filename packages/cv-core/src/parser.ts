@@ -237,7 +237,7 @@ export function parseStatLineWithChecksum(
 ): StatLineChecksumResult | null {
   const norm = rawLine.replace(/,/g, '').trim();
   const match = norm.match(
-    /^(STR|DEX|INT|LUK|Max HP|HP|Attack Power|Magic ATT|ATT|MATT|A[lI1]{2}\s*Stats)\s*:?\s*\+?([0-9OolISZB]+)(%?)(?:\s*\(\s*\+?([0-9OolISZB]+%?)(?:\s*\+?([0-9OolISZB]+%?))?(?:\s*\+?([0-9OolISZB]+))?\s*\))?/i,
+    /^(STR|DEX|INT|LUK|Max\s*HP|HP|Attack Power|Magic ATT|ATT|MATT|A[lI1]{2}\s*Stats)\s*:?\s*\+?([0-9OolISZB]+)(%?)(?:\s*\(\s*\+?([0-9OolISZB]+%?)(?:\s*\+?([0-9OolISZB]+%?))?(?:\s*\+?([0-9OolISZB]+))?\s*\))?/i,
   );
   if (!match) return null;
 
@@ -248,7 +248,7 @@ export function parseStatLineWithChecksum(
   if (rawLabel === 'DEX') statKey = 'DEX';
   else if (rawLabel === 'INT') statKey = 'INT';
   else if (rawLabel === 'LUK') statKey = 'LUK';
-  else if (rawLabel === 'HP' || rawLabel === 'MAX HP') statKey = 'HP';
+  else if (rawLabel === 'HP' || /^MAX\s*HP$/.test(rawLabel)) statKey = 'HP';
   else if (rawLabel === 'ATTACK POWER' || rawLabel === 'ATT') statKey = 'ATT';
   else if (rawLabel === 'MAGIC ATT' || rawLabel === 'MATT') statKey = 'MATT';
   else if (isAllStats) statKey = 'ALL_STAT_PCT';
@@ -423,11 +423,11 @@ export function parsePotentialLines(
 
   for (const raw of rawLines) {
     const trimmed = raw.trim();
-    if (/^(?:Bonus\s*Potential|Soul\s*:|Grants\s+)/i.test(trimmed)) {
+    // Strip yellow/green bullet prefix OCR artifacts (=, @, ®, •, *, etc.) first
+    const line = trimmed.replace(/^[*•·▪\-=o©®@+~"'`]+\s*/i, '').trim();
+    if (/^(?:Bonus\s*Potential|Soul\s*:|Grants\s+)/i.test(line)) {
       break;
     }
-    // Strip yellow/green bullet prefix OCR artifacts while preserving content
-    const line = trimmed.replace(/^[*•·▪\-o©®+]+\s*/i, '').trim();
     if (!line || line.startsWith('[') || /^Potential\b/i.test(line)) continue;
 
     let entry: PotentialLineEntry | null = null;
@@ -442,7 +442,7 @@ export function parsePotentialLines(
     const meso = line.match(/Mesos? Obtained\s*:?\s*\+?(\d+)%/i);
     const drop = line.match(/(?:Item Drop Rate|Drop)\s*:?\s*\+?(\d+)%/i);
     const critRate = line.match(/Critical Rate\s*:?\s*\+?(\d+)%/i);
-    const mainStat = line.match(/(STR|DEX|INT|LUK|Max HP|HP)\s*:?\s*\+?(\d+)%/i);
+    const mainStat = line.match(/(STR|DEX|INT|LUK|Max\s*HP|HP)\s*:?\s*\+?(\d+)%/i);
 
     if (critDmg) {
       entry = { statKind: 'critDmgPct', value: Number(critDmg[1]), label: line };
@@ -505,20 +505,37 @@ export function parsePotentialLines(
 }
 
 function matchSlotText(hay: string): EquipSlot | 'unknown' {
-  if (/\b(gram|sabre|soul shooter|sword|staff|wand|claw|dagger|bow|weapon)\b/.test(hay)) {
-    return 'weapon';
+  // Check specific accessories, armor, hearts, pocket & secondary before generic weapon tokens
+  if (
+    /\b(total\s*control|complete\s*undercontrol|black\s*heart|fairy\s*heart|plasma\s*heart|wondroid\s*heart|outlaw|mechanical\s*heart|heart)\b/.test(
+      hay,
+    ) ||
+    /\brank\s*:\s*\d+\b/.test(hay)
+  ) {
+    return 'heart';
   }
-  if (/\b(keir|soul ring|medallion|charm|katara|scabbard|secondary)\b/.test(hay)) {
+  if (/\b(keir|soul\s*ring|force\s*shield|medallion|charm|katara|scabbard|sub[-\s]?weapon|secondary(?:\s*weapon)?)\b/.test(hay)) {
     return 'secondary';
   }
   if (/\b(mitra|emblem)\b/.test(hay)) return 'emblem';
-  if (/\b(mapae|badge)\b/.test(hay)) return 'badge';
-  if (/\b(berserked|face|tattoo|condensation)\b/.test(hay)) return 'face';
-  if (/\b(eyepatch|eye|monocle|mark)\b/.test(hay)) return 'eye';
-  if (/\b(earring|earrings)\b/.test(hay)) return 'earring';
-  if (/\b(ring|rings|endless terror)\b/.test(hay)) return 'ring';
-  if (/\b(pendant|source of suffering|necklace)\b/.test(hay)) return 'pendant';
-  if (/\b(belt)\b/.test(hay)) return 'belt';
+  if (/\b(mapae|genesis\s*badge|crystal\s*ventus|badge)\b/.test(hay)) return 'badge';
+  if (/\b(berserked|twilight\s*mark|condensed\s*power|face\s*accessory|face|tattoo|condensation)\b/.test(hay)) {
+    return 'face';
+  }
+  if (/\b(eyepatch|black\s*bean\s*mark|papulatus\s*mark|eye\s*accessory|eye|monocle|mark)\b/.test(hay)) {
+    return 'eye';
+  }
+  if (/\b(earring|earrings|estella|commanding\s*force)\b/.test(hay)) return 'earring';
+  if (/\b(ring|rings|endless\s*terror|guardian\s*angel|meister\s*ring|kanna's\s*treasure)\b/.test(hay)) {
+    return 'ring';
+  }
+  if (/\b(pendant|source\s*of\s*suffering|daybreak|dominator|necklace)\b/.test(hay)) {
+    return 'pendant';
+  }
+  if (/\b(belt|dreamy\s*belt)\b/.test(hay)) return 'belt';
+  if (/\b(pocket\s*item|pocket|cup|holy\s*cup|spellbook|cursed\s*(?:red|yellow|blue|green))\b/.test(hay)) {
+    return 'pocket';
+  }
   if (/\b(hat|helm|cap|crown)\b/.test(hay)) return 'hat';
   if (/\b(top|shirt|mail|jacket)\b/.test(hay)) return 'top';
   if (/\b(bottom|pants|trouser)\b/.test(hay)) return 'bottom';
@@ -527,31 +544,60 @@ function matchSlotText(hay: string): EquipSlot | 'unknown' {
   if (/\b(glove|gloves|gauntlet)\b/.test(hay)) return 'gloves';
   if (/\b(cape|cloak|wing)\b/.test(hay)) return 'cape';
   if (/\b(shoulder|epaulet)\b/.test(hay)) return 'shoulder';
-  if (/\b(heart)\b/.test(hay)) return 'heart';
-  if (/\b(pocket|cup|spellbook)\b/.test(hay)) return 'pocket';
+  if (
+    /\b(gram|sabre|soul\s*shooter|two[-\s]?handed|one[-\s]?handed|sword|staff|wand|claw|dagger|bow|crossbow|cane|katana|fan|cannon|knuckle|gun|spear|polearm|axe|blunt|shining\s*rod|whip\s*blade|desperado|chain|bladecaster|tuner|breath\s*shooter|chakram|weapon)\b/.test(
+      hay,
+    )
+  ) {
+    return 'weapon';
+  }
   return 'unknown';
 }
 
-export function inferEquipSlot(name: string, lines: readonly string[]): EquipSlot | 'unknown' {
+export function inferEquipSlot(
+  name: string,
+  lines: readonly string[],
+  slotHintLines: readonly string[] = [],
+): EquipSlot | 'unknown' {
+  if (slotHintLines.length > 0) {
+    const fromHint = matchSlotText(slotHintLines.join(' ').toLowerCase());
+    if (fromHint !== 'unknown') return fromHint;
+  }
   const fromName = matchSlotText(name.toLowerCase());
   if (fromName !== 'unknown') return fromName;
   return matchSlotText(lines.join(' ').toLowerCase());
 }
 
+function isGarbageTitleLine(clean: string): boolean {
+  if (!clean) return true;
+  if (
+    /^(?:Heroic|Interactive|Duration|Combat Power|Currently Equipped|Untradable|Can't Extend)/i.test(
+      clean,
+    )
+  ) {
+    return true;
+  }
+  // Reject star-row OCR noise such as "t 222 2 2" or "i222 228 24"
+  if (!/[A-Za-z]{3,}/.test(clean)) return true;
+  const nonSpace = clean.replace(/\s+/g, '');
+  const alphaCount = (clean.match(/[A-Za-z]/g) ?? []).length;
+  return nonSpace.length === 0 || alphaCount / nonSpace.length < 0.45;
+}
+
 function pickTooltipTitle(titleLines: readonly string[]): string {
+  const valid: string[] = [];
   for (const raw of titleLines) {
     const clean = raw.trim();
-    if (!clean) continue;
-    if (
-      /^(?:Heroic|Interactive|Duration|Combat Power|Currently Equipped|Untradable|Can't Extend)/i.test(
-        clean,
-      )
-    ) {
-      continue;
-    }
-    return clean;
+    if (isGarbageTitleLine(clean)) continue;
+    valid.push(clean);
   }
-  return titleLines[0] ?? 'Unknown Equipment';
+  if (valid.length >= 2 && valid[1]!.length <= 24) {
+    return `${valid[0]} ${valid[1]}`;
+  }
+  if (valid.length >= 1) {
+    return valid[0]!;
+  }
+  return 'Unknown Equipment';
 }
 
 function stitchWrappedSkillLines(lines: readonly string[]): string[] {
@@ -577,6 +623,7 @@ export function parseTooltipFromLines(params: {
   readonly bodyLines: readonly string[];
   readonly potentialLinesRaw: readonly string[];
   readonly purpleSkillLines: readonly string[];
+  readonly slotHintLines?: readonly string[];
   readonly stars: number;
   readonly starsConfidence: number;
   readonly potentialTier: PotentialTier | 'none';
@@ -601,7 +648,7 @@ export function parseTooltipFromLines(params: {
     }
   }
 
-  const slot = inferEquipSlot(title, params.bodyLines);
+  const slot = inferEquipSlot(title, params.bodyLines, params.slotHintLines);
   const baseStat: Record<string, number> = {};
   const sfStat: Record<string, number> = {};
   const flameStat: Record<string, number> = {};
@@ -684,11 +731,15 @@ export function parseTooltipFromLines(params: {
   const isTemp =
     /^\s*\[Hologram\]/i.test(title) ||
     (params.hasExpiryBanner && !/\blibae\b/i.test(title));
+  const durationLine = [...params.titleLines, ...params.bodyLines].find((l) =>
+    /^(?:Duration|Available\s+until)\b/i.test(l.trim()),
+  );
   const expiryText =
     params.expiryLines && params.expiryLines.length > 0
       ? params.expiryLines.join(' ')
-      : isTemp && params.hasExpiryBanner
-        ? 'Temporary Expiry Detected'
+      : isTemp
+        ? durationLine?.trim() ??
+          (params.hasExpiryBanner ? 'Temporary Expiry Detected' : undefined)
         : undefined;
 
   const scores = [
@@ -725,6 +776,7 @@ export function parseTooltipFromLines(params: {
     overallConfidence,
     rawLines: [
       ...params.titleLines,
+      ...(params.slotHintLines ?? []),
       ...params.bodyLines,
       ...params.potentialLinesRaw,
       ...params.purpleSkillLines,

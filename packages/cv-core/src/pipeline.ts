@@ -182,6 +182,83 @@ async function analyzeStatWindowRegion(
   return parseStatWindowFromLines(allLines);
 }
 
+function findGmsTitleBandRect(
+  frame: RgbaFrame,
+  r: Rect,
+  starMaxY: number | undefined,
+  iconBox: Rect | undefined,
+  innerX: number,
+  innerW: number,
+): Rect {
+  const { width: w, height: h, data } = frame;
+  const searchTop =
+    starMaxY !== undefined
+      ? Math.min(h - 10, starMaxY + Math.max(3, Math.round(r.width * 0.022)))
+      : r.y + Math.max(4, Math.round(r.width * 0.03));
+  const searchBot = Math.min(
+    h - 1,
+    iconBox ? Math.max(searchTop + 12, iconBox.y - 2) : r.y + Math.round(r.width * 0.36),
+  );
+  const minTextPx = Math.max(4, Math.round(r.width * 0.025));
+  const gapTol = Math.max(4, Math.round(r.width * 0.025));
+
+  let bandTop = -1;
+  let bandBot = -1;
+  let blankStreak = 0;
+
+  for (let y = searchTop; y <= searchBot; y++) {
+    let titlePx = 0;
+    let warmPx = 0;
+    const rowOff = y * w;
+    for (let x = innerX; x < Math.min(w, innerX + innerW); x++) {
+      const idx = (rowOff + x) * 4;
+      const red = data[idx]!;
+      const green = data[idx + 1]!;
+      const blue = data[idx + 2]!;
+      const isWarmOrangeOrGold = red >= 160 && blue <= 100 && red - blue >= 65;
+      if (isWarmOrangeOrGold) {
+        warmPx++;
+      } else if (Math.max(red, green, blue) >= 165) {
+        titlePx++;
+      }
+    }
+
+    if (titlePx >= minTextPx && warmPx <= titlePx * 0.6) {
+      if (bandTop < 0) bandTop = y;
+      bandBot = y;
+      blankStreak = 0;
+    } else if (bandTop >= 0) {
+      if (warmPx >= minTextPx && titlePx < warmPx) {
+        break;
+      }
+      blankStreak++;
+      if (blankStreak > gapTol) {
+        break;
+      }
+    }
+  }
+
+  const padY = Math.max(3, Math.round(r.width * 0.02));
+  if (bandTop >= 0 && bandBot >= bandTop) {
+    const y0 = Math.max(searchTop, bandTop - padY);
+    const y1 = Math.min(searchBot, bandBot + padY);
+    return {
+      x: innerX,
+      y: y0,
+      width: innerW,
+      height: Math.max(12, y1 - y0 + 1),
+    };
+  }
+
+  const fbTop = Math.max(searchTop, r.y + Math.round(r.width * 0.135));
+  return {
+    x: innerX,
+    y: fbTop,
+    width: innerW,
+    height: Math.max(12, Math.min(searchBot - fbTop + 1, Math.round(r.width * 0.065))),
+  };
+}
+
 async function analyzeTooltipRegion(
   frame: RgbaFrame,
   region: DetectedTooltip,
@@ -199,20 +276,28 @@ async function analyzeTooltipRegion(
       x: r.x,
       y: r.y,
       width: r.width,
-      height: Math.max(14, Math.round(r.width * 0.14)),
+      height: Math.max(16, Math.round(r.width * 0.15)),
     };
-    const titleStart = r.y + Math.round(r.width * 0.095);
-    const iconBox = region.auxRects?.iconBoxRect;
-    const titleEnd = iconBox
-      ? Math.max(titleStart + 14, iconBox.y - 2)
-      : r.y + Math.round(r.width * 0.34);
+    const starRes = countHeaderStars(frame, starRect, k);
 
-    const titleRect: Rect = {
-      x: innerX,
-      y: titleStart,
-      width: innerW,
-      height: Math.max(18, titleEnd - titleStart),
-    };
+    const iconBox = region.auxRects?.iconBoxRect;
+    const titleRect = findGmsTitleBandRect(
+      frame,
+      r,
+      starRes.stars > 0 ? starRes.maxStarY : undefined,
+      iconBox,
+      innerX,
+      innerW,
+    );
+
+    const slotPillRect: Rect | null = iconBox
+      ? {
+          x: r.x + Math.round(r.width * 0.4),
+          y: iconBox.y + Math.round(iconBox.height * 0.54),
+          width: Math.max(24, r.x + r.width - padX - (r.x + Math.round(r.width * 0.4))),
+          height: Math.max(16, Math.round(iconBox.height * 0.92)),
+        }
+      : null;
 
     const bodyStart = iconBox
       ? iconBox.y + iconBox.height + 2
@@ -237,7 +322,6 @@ async function analyzeTooltipRegion(
       height: Math.floor(r.height * 0.11),
     };
 
-    const starRes = countHeaderStars(frame, starRect, k);
     const potTierRes = classifyPotentialTier(frame, potRect);
     const expiryRes = detectExpiryBanner(frame, footerRect);
     const jewelSockets = iconBox
@@ -247,13 +331,19 @@ async function analyzeTooltipRegion(
     let titleLines: readonly string[] = [];
     let bodyLines: readonly string[] = [];
     let potentialLinesRaw: readonly string[] = [];
+    let slotHintLines: readonly string[] = [];
 
     if (options.ocrFallback) {
-      [titleLines, bodyLines, potentialLinesRaw] = await Promise.all([
+      const [tLines, bLines, pLines, sLines] = await Promise.all([
         options.ocrFallback(titleRect, 'title'),
         options.ocrFallback(bodyRect, 'body'),
         options.ocrFallback(potRect, 'potential'),
+        slotPillRect ? options.ocrFallback(slotPillRect, 'title') : Promise.resolve([]),
       ]);
+      titleLines = tLines;
+      bodyLines = bLines;
+      potentialLinesRaw = pLines;
+      slotHintLines = sLines;
     } else {
       titleLines = recognizeBitmapTextLines(frame, titleRect, DEFAULT_TEXT_MASK, k);
       bodyLines = recognizeBitmapTextLines(frame, bodyRect, DEFAULT_TEXT_MASK, k);
@@ -265,6 +355,7 @@ async function analyzeTooltipRegion(
       bodyLines,
       potentialLinesRaw,
       purpleSkillLines: [],
+      slotHintLines,
       stars: starRes.stars,
       starsConfidence: starRes.confidence,
       potentialTier: potTierRes.tier,

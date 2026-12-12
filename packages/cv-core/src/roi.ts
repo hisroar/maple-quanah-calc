@@ -618,10 +618,10 @@ function buildTooltipFromCenterAnchor(
     }
   }
 
-  const th = y1 - y0 + 1;
+  let th = y1 - y0 + 1;
   if (th < tw * 1.1 || th > h * 0.92) return null;
 
-  const rect: Rect = { x: x0, y: y0, width: tw, height: th };
+  let rect: Rect = { x: x0, y: y0, width: tw, height: th };
   if (blockedRects.some((br) => rectsOverlap(rect, br, 0.25))) {
     return null;
   }
@@ -643,14 +643,32 @@ function buildTooltipFromCenterAnchor(
   const dpiScale = Math.max(0.55, tw / 320);
   let countedStars = 0;
   if (isStarAnchor) {
+    const preStarY = Math.max(0, Math.min(y0, anchorY - Math.round(tw * 0.08)));
     const starRes = countHeaderStars(
       frame,
-      { x: x0, y: y0, width: tw, height: Math.max(14, Math.round(tw * 0.14)) },
+      { x: x0, y: preStarY, width: tw, height: Math.max(16, Math.round(tw * 0.15)) },
       dpiScale,
     );
     countedStars = starRes.stars;
     if (countedStars < 5) {
       return null;
+    }
+    if (starRes.minStarY !== undefined) {
+      y0 = Math.max(0, starRes.minStarY - Math.max(3, Math.round(tw * 0.028)));
+      th = y1 - y0 + 1;
+      if (th < tw * 1.1) return null;
+      rect = { x: x0, y: y0, width: tw, height: th };
+      if (blockedRects.some((br) => rectsOverlap(rect, br, 0.25))) {
+        return null;
+      }
+      const recount = countHeaderStars(
+        frame,
+        { x: x0, y: y0, width: tw, height: Math.max(16, Math.round(tw * 0.15)) },
+        dpiScale,
+      );
+      if (recount.stars >= 5) {
+        countedStars = recount.stars;
+      }
     }
   }
 

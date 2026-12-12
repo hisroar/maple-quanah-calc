@@ -15,6 +15,7 @@ import {
   generateGoldenTooltipFrame,
   matchQuanahSkillName,
   parseStatLineWithChecksum,
+  parseTooltipFromLines,
   type Rect,
   type RgbaFrame,
 } from '@maple-opt/cv-core';
@@ -236,5 +237,70 @@ describe('CV & OCR Pipeline Golden Frame Verification (1080p & 1440p)', () => {
       assert.ok(matched, `Failed to match skill ${id} from noisy "${noisy}"`);
       assert.equal(matched!.skillId, id);
     }
+  });
+
+  it('rejects star-row OCR noise ("t 222 2 2" / "i222 228 24"), parses =/@ potential bullets & MaxHP, and classifies Hearts/slot hints', () => {
+    const tc = parseTooltipFromLines({
+      titleLines: [
+        'i222 228 24',
+        '[Hologram] Total Control',
+        'Heroic: Untradable',
+        'Interactive: Untradahle',
+        'Duration: 12/14/2026 23:59 UTC',
+      ],
+      bodyLines: [
+        'Required Job Shared',
+        'Required Level Lv. 200',
+        'Rank: 5',
+        'STR +170 (25 +145)',
+        'DEX +170 (25 +145)',
+        'Max HP +1250',
+        'Attack Power +121 (15 +106)',
+        'Enemy DEF Ignored +30%',
+      ],
+      potentialLinesRaw: [
+        '@ Potential : Unique',
+        '= DEX +10%',
+        '= MaxHP +7%',
+        '= MaxHP +7%',
+        '® Bonus Potential : None',
+      ],
+      purpleSkillLines: [],
+      stars: 0,
+      starsConfidence: 0.9,
+      potentialTier: 'unique',
+      potentialTierConfidence: 0.95,
+      jewelSockets: [],
+      hasExpiryBanner: false,
+    });
+
+    assert.equal(tc.name.value, '[Hologram] Total Control');
+    assert.equal(tc.slot.value, 'heart');
+    assert.equal(tc.itemLevel.value, 200);
+    assert.equal(tc.potentialTier.value, 'unique');
+    assert.deepEqual(
+      tc.potentialLines.map((p) => `${p.value.statKind}:${p.value.value}`),
+      ['dexPct:10', 'hpPct:7', 'hpPct:7'],
+    );
+    assert.equal(tc.isTemporary.value, true);
+    assert.equal(tc.expiryText, 'Duration: 12/14/2026 23:59 UTC');
+
+    const hat = parseTooltipFromLines({
+      titleLines: ['t 222 2 2', "Libae's Supercharged Hat (Warrior)"],
+      slotHintLines: ['Armor', 'Hat'],
+      bodyLines: ["Set Effect: Libae's Supercharged Equipment Set"],
+      potentialLinesRaw: [],
+      purpleSkillLines: [],
+      stars: 21,
+      starsConfidence: 0.98,
+      potentialTier: 'legendary',
+      potentialTierConfidence: 0.98,
+      jewelSockets: [],
+      hasExpiryBanner: false,
+    });
+
+    assert.equal(hat.name.value, "Libae's Supercharged Hat (Warrior)");
+    assert.equal(hat.slot.value, 'hat');
+    assert.equal(hat.isTemporary.value, false);
   });
 });
