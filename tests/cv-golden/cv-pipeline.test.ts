@@ -16,6 +16,7 @@ import {
   generateGoldenStatWindowFrame,
   generateGoldenTooltipFrame,
   matchQuanahSkillName,
+  normalizeEquipmentName,
   parsePotentialLines,
   parseStatLineWithChecksum,
   parseTooltipFromLines,
@@ -731,5 +732,132 @@ describe('CV & OCR Pipeline Golden Frame Verification (1080p & 1440p)', () => {
     });
     assert.deepEqual(tiers, ['legendary', 'unique', 'unique']);
   });
+
+  it('parses Greed Pendant cleanly, rejects Prswwar Incraaca noise, extracts base -Req Level (75-15), and emits canonical potential labels', () => {
+    const greed = parseTooltipFromLines({
+      titleLines: [
+        'rr] MN amhat Prswwar Incraaca',
+        'Greed Pendant',
+        'the same world. (Untradable after transfer)',
+      ],
+      slotHintLines: ['Accessory', 'Pendant'],
+      bodyLines: [
+        'Required Joh Shared',
+        'Required Level Lv. 60 (75-15)',
+        'STR +3',
+        'DEX +3',
+        'INT +11 (3 +8)',
+        'LUK +11 (3 +8)',
+        'All Stats +4% (0% +4%)',
+        "Star Force, Scroll, Bonus Stats Can't Enhance",
+      ],
+      potentialLinesRaw: [
+        'Potential : Legendary',
+        '= [tem Drop Rate +20%',
+        '= Mesos Obtained +20%',
+        '= Max HP +9%',
+        '® Bonus Potential : None',
+        "Can't Equip Duplicates",
+      ],
+      purpleSkillLines: [],
+      stars: 0,
+      starsConfidence: 0.95,
+      potentialTier: 'legendary',
+      potentialTierConfidence: 0.98,
+      potentialLineTiers: ['legendary', 'legendary', 'unique'],
+      jewelSockets: [],
+      hasExpiryBanner: false,
+    });
+    assert.equal(greed.name.value, 'Greed Pendant');
+    assert.equal(greed.slot.value, 'pendant');
+    assert.equal(greed.itemLevel.value, 75);
+    assert.equal(greed.stars.value, 0);
+    assert.deepEqual(
+      greed.potentialLines.map((p) => `${p.value.statKind}:${p.value.value}`),
+      ['dropPct:20', 'mesoPct:20', 'hpPct:9'],
+    );
+    assert.deepEqual(
+      greed.potentialLines.map((p) => p.value.label),
+      ['Item Drop Rate +20%', 'Mesos Obtained +20%', 'Max HP +9%'],
+    );
+  });
+
+  it('repairs Ring STR: +3% to STR +9%, normalizes 23:53->23:59 UTC expiry, and autocorrects equipment names', () => {
+    const ring = parseTooltipFromLines({
+      titleLines: ['Herole Awake Ring (Lv. d)'],
+      slotHintLines: ['Accessory', 'Ring'],
+      bodyLines: [
+        'Required Level Lv. 120',
+        "Star Force, Scroll, Bonus Stats Can't Enhance",
+      ],
+      potentialLinesRaw: [
+        'Potential : Legendary',
+        '= [tem Drop Rate +20%',
+        '= STR: +12%',
+        '= STR: +3%',
+        '® Bonus Potential : None',
+      ],
+      purpleSkillLines: [],
+      stars: 0,
+      starsConfidence: 0.95,
+      potentialTier: 'legendary',
+      potentialTierConfidence: 0.98,
+      potentialLineTiers: ['legendary', 'legendary', 'unique'],
+      jewelSockets: [],
+      hasExpiryBanner: false,
+    });
+    assert.equal(ring.name.value, 'Heroic Awake Ring (Lv. 4)');
+    assert.equal(ring.slot.value, 'ring');
+    assert.deepEqual(
+      ring.potentialLines.map((p) => `${p.value.statKind}:${p.value.value}`),
+      ['dropPct:20', 'strPct:12', 'strPct:9'],
+    );
+    assert.deepEqual(
+      ring.potentialLines.map((p) => p.value.label),
+      ['Item Drop Rate +20%', 'STR +12%', 'STR +9%'],
+    );
+
+    assert.equal(
+      parseUtcExpiryIso('Duration: 12/14/2026 23:53 UTC'),
+      '2026-12-14T23:59:00Z',
+    );
+    assert.equal(
+      parseUtcExpiryIso('2026-12-14 23:58 UTC'),
+      '2026-12-14T23:59:00Z',
+    );
+    assert.equal(
+      parseUtcExpiryIso('12/14/2026 14:23 UTC'),
+      '2026-12-14T14:23:00Z',
+    );
+
+    const holo = parseTooltipFromLines({
+      titleLines: ['[Ho1ogram] Total Control', 'Duration: 12/14/2026 23:53 UTC'],
+      bodyLines: ['Required Level Lv. 200', 'Rank: 5'],
+      potentialLinesRaw: [],
+      purpleSkillLines: [],
+      stars: 0,
+      starsConfidence: 0.9,
+      potentialTier: 'unique',
+      potentialTierConfidence: 0.95,
+      jewelSockets: [],
+      hasExpiryBanner: false,
+    });
+    assert.equal(holo.name.value, '[Hologram] Total Control');
+    assert.equal(holo.expiresAtIso, '2026-12-14T23:59:00Z');
+    assert.equal(holo.expiryText, 'Duration: 12/14/2026 23:59 UTC');
+
+    assert.equal(
+      normalizeEquipmentName('Herole Awake Ring (Lv. d)'),
+      'Heroic Awake Ring (Lv. 4)',
+    );
+    assert.equal(
+      normalizeEquipmentName("Libas's Supercharged Hat (Warrtor)"),
+      "Libae's Supercharged Hat (Warrior)",
+    );
+    assert.equal(normalizeEquipmentName('Princess Nos Kelr'), "Princess No's Keir");
+    assert.equal(normalizeEquipmentName('Gold Knight Emhlem'), 'Gold Knight Emblem');
+    assert.equal(normalizeEquipmentName('Greed Pendam'), 'Greed Pendant');
+  });
 });
+
 

@@ -33,6 +33,8 @@ export {
   matchQuanahSkillName,
   parseStatLineWithChecksum,
   parsePotentialLines,
+  formatCanonicalPotentialLabel,
+  normalizeEquipmentName,
   parseUtcExpiryIso,
   inferEquipSlot,
   parseTooltipFromLines,

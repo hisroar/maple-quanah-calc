@@ -572,6 +572,7 @@ function buildTooltipFromCenterAnchor(
   const scanRight = x1 - Math.round(tw * 0.1);
   const gapLeft = x0 + Math.round(tw * 0.3);
   const gapRight = x0 + Math.round(tw * 0.46);
+  const marginW = Math.max(6, Math.round(tw * 0.045));
   const nonSlateLimit = isStarAnchor ? 2 : 3;
   const slateFracThresh = isStarAnchor ? 0.35 : 0.26;
   let nonSlateStreak = 0;
@@ -588,18 +589,49 @@ function buildTooltipFromCenterAnchor(
     }
     let insideRow = tot > 0 && slateCnt / tot >= slateFracThresh;
 
-    if (!insideRow && !isStarAnchor && anchorY - y <= Math.round(tw * 0.28)) {
-      let gapSlate = 0;
-      let gapTot = 0;
-      for (let x = gapLeft; x <= gapRight; x += 2) {
-        gapTot++;
-        const idx = (y * w + x) * 4;
-        if (isGmsDarkSlate(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
-          gapSlate++;
+    if (!insideRow && !isStarAnchor) {
+      if (anchorY - y <= Math.round(tw * 0.28)) {
+        let gapSlate = 0;
+        let gapTot = 0;
+        for (let x = gapLeft; x <= gapRight; x += 2) {
+          gapTot++;
+          const idx = (y * w + x) * 4;
+          if (isGmsDarkSlate(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+            gapSlate++;
+          }
+        }
+        if (gapTot > 0 && gapSlate / gapTot >= 0.5) {
+          insideRow = true;
         }
       }
-      if (gapTot > 0 && gapSlate / gapTot >= 0.5) {
-        insideRow = true;
+
+      if (!insideRow) {
+        let leftMSlate = 0;
+        let leftMTot = 0;
+        let rightMSlate = 0;
+        let rightMTot = 0;
+        for (let x = x0 + 3; x <= x0 + marginW; x += 2) {
+          leftMTot++;
+          const idx = (y * w + x) * 4;
+          if (isGmsDarkSlate(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+            leftMSlate++;
+          }
+        }
+        for (let x = x1 - marginW; x <= x1 - 3; x += 2) {
+          rightMTot++;
+          const idx = (y * w + x) * 4;
+          if (isGmsDarkSlate(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+            rightMSlate++;
+          }
+        }
+        if (
+          leftMTot > 0 &&
+          rightMTot > 0 &&
+          leftMSlate / leftMTot >= 0.55 &&
+          rightMSlate / rightMTot >= 0.55
+        ) {
+          insideRow = true;
+        }
       }
     }
 

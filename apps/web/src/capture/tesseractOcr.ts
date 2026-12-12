@@ -87,7 +87,8 @@ export function preprocessCropToCanvas(
   }
   srcCtx.putImageData(cropImg, 0, 0);
 
-  const scale = hint === 'potential' ? 4 : frame.width >= 1400 ? 3 : 4;
+  const scale =
+    hint === 'potential' || hint === 'title' ? 4 : frame.width >= 1400 ? 3 : 4;
   const uw = rw * scale;
   const uh = rh * scale;
 

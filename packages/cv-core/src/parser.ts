@@ -529,21 +529,48 @@ function ocrNumberDistance(observed: number, candidate: number): number {
   return 1.2 + Math.abs(observed - candidate) * 0.05;
 }
 
-function replaceStatValueInLabel(
-  entry: PotentialLineEntry,
-  repairedValue: number,
-): string | undefined {
-  if (!entry.label) return undefined;
-  if (entry.statKind === 'cdrSec') {
-    return entry.label.replace(
-      new RegExp(`(-\\s*)${entry.value}(\\s*s)`, 'i'),
-      `$1${repairedValue}$2`,
-    );
+export function formatCanonicalPotentialLabel(
+  statKind: PotentialStatKind,
+  value: number,
+): string {
+  switch (statKind) {
+    case 'attPct':
+      return `Attack Power +${value}%`;
+    case 'mattPct':
+      return `Magic ATT +${value}%`;
+    case 'bossDmgPct':
+      return `Boss Damage +${value}%`;
+    case 'dmgPct':
+      return `Damage +${value}%`;
+    case 'iedPct':
+      return `Ignore Enemy Defense +${value}%`;
+    case 'critDmgPct':
+      return `Critical Damage +${value}%`;
+    case 'critRatePct':
+      return `Critical Rate +${value}%`;
+    case 'allStatPct':
+      return `All Stats +${value}%`;
+    case 'strPct':
+      return `STR +${value}%`;
+    case 'dexPct':
+      return `DEX +${value}%`;
+    case 'intPct':
+      return `INT +${value}%`;
+    case 'lukPct':
+      return `LUK +${value}%`;
+    case 'hpPct':
+      return `Max HP +${value}%`;
+    case 'mpPct':
+      return `Max MP +${value}%`;
+    case 'mesoPct':
+      return `Mesos Obtained +${value}%`;
+    case 'dropPct':
+      return `Item Drop Rate +${value}%`;
+    case 'cdrSec':
+      return `Skill Cooldown -${value}s`;
+    default:
+      return `${statKind} +${value}`;
   }
-  return entry.label.replace(
-    new RegExp(`(\\+?\\s*)${entry.value}(%)`),
-    `$1${repairedValue}$2`,
-  );
 }
 
 const PCT_STAT_KINDS: ReadonlySet<PotentialStatKind> = new Set([
@@ -608,50 +635,58 @@ export function parsePotentialLines(
     const boss = line.match(/Boss.*?Damage\s*:?\s*\+?(\d+)%/i);
     const ied = line.match(/(?:Ignore.*?Defense|IED)\s*:?\s*\+?(\d+)%/i);
     const matt = line.match(/Magic ATT\s*:?\s*\+?(\d+)%/i);
-    const att = !matt ? line.match(/(?:Attack\s*Power|ATT)\s*:?\s*\+?(\d+)%/i) : null;
+    const att = !matt ? line.match(/(?:Attack\s*P[ao]wer|ATT)\s*:?\s*\+?(\d+)%/i) : null;
     const dmg = !boss ? line.match(/Damage\s*:?\s*\+?(\d+)%/i) : null;
     const all = line.match(/All Stats?\s*:?\s*\+?(\d+)%/i);
-    const meso = line.match(/Mesos? Obtained\s*:?\s*\+?(\d+)%/i);
+    const meso = line.match(/(?:Mesos?|Mes[oa]s?)\s*(?:Obtained|Qbtained|0btained)\s*:?\s*\+?(\d+)%/i);
     const drop = line.match(/(?:[Il1\[\|]?tem\s*)?Drop(?:\s*Rate)?\s*:?\s*\+?(\d+)%/i);
     const critRate = line.match(/Critical Rate\s*:?\s*\+?(\d+)%/i);
-    const mainStat = line.match(/(STR|DEX|INT|LUK|Max\s*HP|HP)\s*:?\s*\+?(\d+)%/i);
+    const mainStat = line.match(/(STR|DEX|INT|LUK|Max\s*HP|HP|Max\s*MP|MP)\s*:?\s*\+?(\d+)%/i);
+
+    const makeEntry = (statKind: PotentialStatKind, value: number): PotentialLineEntry => ({
+      statKind,
+      value,
+      label: formatCanonicalPotentialLabel(statKind, value),
+    });
 
     if (critDmg) {
-      entry = { statKind: 'critDmgPct', value: Number(critDmg[1]), label: line };
+      entry = makeEntry('critDmgPct', Number(critDmg[1]));
     } else if (cdr) {
-      entry = { statKind: 'cdrSec', value: Number(cdr[1]), label: line };
+      entry = makeEntry('cdrSec', Number(cdr[1]));
     } else if (boss) {
-      entry = { statKind: 'bossDmgPct', value: Number(boss[1]), label: line };
+      entry = makeEntry('bossDmgPct', Number(boss[1]));
     } else if (ied) {
-      entry = { statKind: 'iedPct', value: Number(ied[1]), label: line };
+      entry = makeEntry('iedPct', Number(ied[1]));
     } else if (matt) {
-      entry = { statKind: 'mattPct', value: Number(matt[1]), label: line };
+      entry = makeEntry('mattPct', Number(matt[1]));
     } else if (att) {
-      entry = { statKind: 'attPct', value: Number(att[1]), label: line };
+      entry = makeEntry('attPct', Number(att[1]));
     } else if (dmg) {
-      entry = { statKind: 'dmgPct', value: Number(dmg[1]), label: line };
+      entry = makeEntry('dmgPct', Number(dmg[1]));
     } else if (all) {
-      entry = { statKind: 'allStatPct', value: Number(all[1]), label: line };
+      entry = makeEntry('allStatPct', Number(all[1]));
     } else if (meso) {
-      entry = { statKind: 'mesoPct', value: Number(meso[1]), label: line };
+      entry = makeEntry('mesoPct', Number(meso[1]));
     } else if (drop) {
-      entry = { statKind: 'dropPct', value: Number(drop[1]), label: line };
+      entry = makeEntry('dropPct', Number(drop[1]));
     } else if (critRate) {
-      entry = { statKind: 'critRatePct', value: Number(critRate[1]), label: line };
+      entry = makeEntry('critRatePct', Number(critRate[1]));
     } else if (mainStat) {
       const k = mainStat[1]!.toUpperCase();
       const v = Number(mainStat[2]);
-      const statKind =
+      const statKind: PotentialStatKind =
         k === 'DEX'
           ? 'dexPct'
           : k === 'INT'
             ? 'intPct'
             : k === 'LUK'
               ? 'lukPct'
-              : k.includes('HP')
-                ? 'hpPct'
-                : 'strPct';
-      entry = { statKind, value: v, label: line };
+              : k.includes('MP')
+                ? 'mpPct'
+                : k.includes('HP')
+                  ? 'hpPct'
+                  : 'strPct';
+      entry = makeEntry(statKind, v);
     }
 
     if (entry) {
@@ -759,7 +794,7 @@ export function parsePotentialLines(
       const repairedEntry: PotentialLineEntry = {
         ...entry,
         value: best.val,
-        label: replaceStatValueInLabel(entry, best.val),
+        label: formatCanonicalPotentialLabel(entry.statKind, best.val),
       };
       results.push(
         makeConfidenceField(
@@ -772,7 +807,7 @@ export function parsePotentialLines(
       const repairedEntry: PotentialLineEntry = {
         ...entry,
         value: best.val,
-        label: replaceStatValueInLabel(entry, best.val),
+        label: formatCanonicalPotentialLabel(entry.statKind, best.val),
       };
       results.push(
         makeConfidenceField(
@@ -865,7 +900,7 @@ function isGarbageTitleLine(clean: string): boolean {
     /^(?:Heroic(?:\s*[:;.]|\s+(?:Untrad|Trad|Inter))|Interactive(?:\s*[:;.]|\s+(?:Untrad|Trad|Inter))|Duration\b|Combat Power\b|Currently Equipped\b|Untradable\b|Can't Extend\b)/i.test(
       clean,
     ) ||
-    /combat\s*power|amhat\s*pawar|power\s*increas/i.test(clean) ||
+    /combat\s*power|amhat\s*p\w*w\w*r|power\s*increas|incraac|^the\s+same\s+world\b/i.test(clean) ||
     /^\(?\s*Equipment\s*[|\s]\s*Pet\b|^EQUIPMENT\s*INVENTORY\b/i.test(clean)
   ) {
     return true;
@@ -877,6 +912,22 @@ function isGarbageTitleLine(clean: string): boolean {
   return nonSpace.length === 0 || alphaCount / nonSpace.length < 0.45;
 }
 
+export function normalizeEquipmentName(raw: string): string {
+  return raw
+    .replace(/[’‘`]/g, "'")
+    .replace(/\bPrincess No(?:[™”']?s|s)\b/gi, "Princess No's")
+    .replace(/\bHerol[ec]\b/gi, 'Heroic')
+    .replace(/\bL[Il1]ba[esg]'s\b/gi, "Libae's")
+    .replace(/\b(?:Warrtor|Warnor|Warrlor)\b/gi, 'Warrior')
+    .replace(/(\bPrincess No's\s+)K[es][il1]r\b/gi, '$1Keir')
+    .replace(/\bEmhlem\b/gi, 'Emblem')
+    .replace(/\bPenda(?:nt|nl|m|ni)\b/gi, 'Pendant')
+    .replace(/\[\s*Ho[l1]ogra[mn]\s*\]/gi, '[Hologram]')
+    .replace(/(\bRing\s*\(\s*Lv\.\s*)d(\s*\))/gi, '$14$2')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
 function pickTooltipTitle(titleLines: readonly string[]): string {
   const valid: string[] = [];
   for (const raw of titleLines) {
@@ -885,10 +936,10 @@ function pickTooltipTitle(titleLines: readonly string[]): string {
     valid.push(clean);
   }
   if (valid.length >= 2 && valid[1]!.length <= 24) {
-    return `${valid[0]} ${valid[1]}`;
+    return normalizeEquipmentName(`${valid[0]} ${valid[1]}`);
   }
   if (valid.length >= 1) {
-    return valid[0]!;
+    return normalizeEquipmentName(valid[0]!);
   }
   return 'Unknown Equipment';
 }
@@ -911,6 +962,8 @@ function stitchWrappedSkillLines(lines: readonly string[]): string[] {
   return out;
 }
 
+const EXPIRY_59_MISREAD_MINUTES = new Set([50, 53, 55, 56, 58]);
+
 export function parseUtcExpiryIso(rawText: string): string | undefined {
   const clean = rawText.trim();
   if (!clean) return undefined;
@@ -923,7 +976,10 @@ export function parseUtcExpiryIso(rawText: string): string | undefined {
     const day = Number.parseInt(usMatch[2]!, 10);
     const year = Number.parseInt(usMatch[3]!, 10);
     const hour = Number.parseInt(usMatch[4]!, 10);
-    const minute = Number.parseInt(usMatch[5]!, 10);
+    let minute = Number.parseInt(usMatch[5]!, 10);
+    if (hour === 23 && EXPIRY_59_MISREAD_MINUTES.has(minute)) {
+      minute = 59;
+    }
     if (
       year >= 2020 &&
       year <= 2099 &&
@@ -957,8 +1013,11 @@ export function parseUtcExpiryIso(rawText: string): string | undefined {
     const month = Number.parseInt(isoMatch[2]!, 10);
     const day = Number.parseInt(isoMatch[3]!, 10);
     const hour = isoMatch[4] !== undefined ? Number.parseInt(isoMatch[4], 10) : 23;
-    const minute = isoMatch[5] !== undefined ? Number.parseInt(isoMatch[5], 10) : 59;
+    let minute = isoMatch[5] !== undefined ? Number.parseInt(isoMatch[5], 10) : 59;
     const sec = isoMatch[6] !== undefined ? Number.parseInt(isoMatch[6], 10) : 0;
+    if (hour === 23 && EXPIRY_59_MISREAD_MINUTES.has(minute)) {
+      minute = 59;
+    }
     if (
       year >= 2020 &&
       year <= 2099 &&
@@ -1008,9 +1067,13 @@ export function parseTooltipFromLines(params: {
   let lvConf = 0.8;
 
   for (const l of [...params.titleLines, ...params.bodyLines]) {
-    const m = l.match(/(?:Required\s*Level\s*|Req\s*Lev\s*)?(?:Lv\.?)\s*:?\s*(\d+)/i);
+    const m = l.match(
+      /(?:Required\s*Level\s*|Req\s*Lev\s*)?(?:Lv\.?)\s*:?\s*(\d+)(?:\s*\(\s*(\d+)\s*[-–]\s*\d+\s*\))?/i,
+    );
     if (m) {
-      const lv = Number.parseInt(m[1]!, 10);
+      const shownLv = Number.parseInt(m[1]!, 10);
+      const baseLv = m[2] !== undefined ? Number.parseInt(m[2], 10) : shownLv;
+      const lv = baseLv >= 10 && baseLv <= 300 ? baseLv : shownLv;
       if (lv >= 10 && lv <= 300) {
         itemLevel = lv;
         lvConf = 0.98;
@@ -1124,7 +1187,7 @@ export function parseTooltipFromLines(params: {
   const durationLine = expirySearchLines.find((l) =>
     /^(?:Duration|Available\s+until)\b/i.test(l.trim()),
   );
-  const expiryText =
+  const rawExpiryText =
     params.expiryLines && params.expiryLines.length > 0
       ? params.expiryLines.join(' ')
       : isTemp
@@ -1141,6 +1204,10 @@ export function parseTooltipFromLines(params: {
       }
     }
   }
+  const expiryText =
+    rawExpiryText && expiresAtIso?.endsWith('T23:59:00Z')
+      ? rawExpiryText.replace(/\b23:5[03568](\s*UTC)?\b/gi, '23:59$1')
+      : rawExpiryText;
 
   const minPotConf =
     potentialLines.length > 0
