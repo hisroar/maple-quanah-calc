@@ -334,6 +334,30 @@
   font-size: 12px;
 }
 
+.review-queue-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 460px;
+  overflow-y: auto;
+  padding-right: 6px;
+  scrollbar-width: thin;
+  scrollbar-color: var(--border-strong) transparent;
+}
+
+.review-queue-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.review-queue-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.review-queue-list::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 3px;
+}
+
 .divider {
   height: 1px;
   background-color: var(--border-subtle);

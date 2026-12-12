@@ -583,6 +583,23 @@ export function StreamCaptureView({
                 Green ≥ 95% · Amber 75–95% · Red &lt; 75% (editable before Upsert)
               </p>
             </div>
+            {reviewQueue.length > 0 && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <span className="badge mono">{reviewQueue.length}</span>
+                <button
+                  id="btn-clear-review-queue"
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setReviewQueue([]);
+                    lastEquipKeyRef.current = '';
+                    lastStatKeyRef.current = '';
+                  }}
+                >
+                  Clear
+                </button>
+              </div>
+            )}
           </div>
 
           {reviewQueue.length === 0 ? (
@@ -590,7 +607,7 @@ export function StreamCaptureView({
               No stable frames parsed yet. Click one of the 1080p sample buttons above or share your MapleStory window.
             </p>
           ) : (
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+            <div className="review-queue-list">
               {reviewQueue.map((rev, idx) => (
                 <div key={rev.id} className="surface-elevated">
                   <div
