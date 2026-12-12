@@ -692,6 +692,32 @@ function buildTooltipFromCenterAnchor(
     return null;
   }
 
+  // Reject regions whose upper header band sits on Equipment Inventory tabs/white portraits
+  let headerSlate = 0;
+  let headerTot = 0;
+  const hStepY = Math.max(2, Math.floor(tw / 36));
+  const hStepX = Math.max(4, Math.floor(tw / 24));
+  for (
+    let y = y0 + Math.round(tw * 0.14);
+    y <= Math.min(y1 - 8, y0 + Math.round(tw * 0.36));
+    y += hStepY
+  ) {
+    for (
+      let x = x0 + Math.round(tw * 0.1);
+      x <= x1 - Math.round(tw * 0.1);
+      x += hStepX
+    ) {
+      headerTot++;
+      const idx = (y * w + x) * 4;
+      if (isGmsDarkSlate(data[idx]!, data[idx + 1]!, data[idx + 2]!)) {
+        headerSlate++;
+      }
+    }
+  }
+  if (headerTot === 0 || headerSlate / headerTot < 0.38) {
+    return null;
+  }
+
   const dpiScale = Math.max(0.55, tw / 320);
   let countedStars = 0;
   if (isStarAnchor) {

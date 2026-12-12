@@ -261,8 +261,11 @@ export function countHeaderStars(
   const candidates: BlockCandidate[] = [];
   const minPairDy = Math.max(6, rw * 0.032);
   const maxPairDy = Math.max(18, rw * 0.095);
+  const isCenteredRow1 = (row: StarRowCluster) =>
+    Math.abs(row.meanX - rw * 0.5) <= rw * 0.18;
 
   for (const r1 of allRows) {
+    if (!isCenteredRow1(r1)) continue;
     candidates.push({
       color: r1.color,
       total: r1.count,
@@ -277,7 +280,7 @@ export function countHeaderStars(
     const rows = allRows.filter((r) => r.color === color);
     for (let i = 0; i < rows.length; i++) {
       const r1 = rows[i]!;
-      if (r1.count < 12 || r1.count > 15) continue;
+      if (!isCenteredRow1(r1) || r1.count < 12 || r1.count > 15) continue;
       for (let j = i + 1; j < rows.length; j++) {
         const r2 = rows[j]!;
         if (r2.meanY <= r1.meanY) continue;

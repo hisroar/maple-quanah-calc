@@ -328,13 +328,6 @@ async function analyzeTooltipRegion(
       width: innerW,
       height: Math.max(20, r.y + r.height - potStart - 2),
     };
-    const footerRect: Rect = {
-      x: r.x,
-      y: r.y + Math.floor(r.height * 0.89),
-      width: r.width,
-      height: Math.floor(r.height * 0.11),
-    };
-
     const potBadgeRect: Rect = {
       x: innerX,
       y: potStart,
@@ -342,7 +335,6 @@ async function analyzeTooltipRegion(
       height: Math.min(potRect.height, Math.max(14, Math.round(r.width * 0.1))),
     };
     const potTierRes = classifyPotentialTier(frame, potBadgeRect);
-    const expiryRes = detectExpiryBanner(frame, footerRect);
     const jewelSockets = iconBox
       ? detectIconBoxJewelSockets(frame, iconBox)
       : [];
@@ -392,7 +384,7 @@ async function analyzeTooltipRegion(
       potentialTier: potTierRes.tier,
       potentialTierConfidence: potTierRes.confidence,
       jewelSockets,
-      hasExpiryBanner: expiryRes.hasExpiryWarning,
+      hasExpiryBanner: false,
       expiryLines,
     });
   }

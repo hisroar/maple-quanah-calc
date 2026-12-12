@@ -437,7 +437,13 @@ export function parsePotentialLines(
     if (/^(?:Bonus\s*Potential|Soul\s*:|Grants\s+)/i.test(line)) {
       break;
     }
-    if (!line || line.startsWith('[') || /^Potential\b/i.test(line)) continue;
+    if (
+      !line ||
+      /^\[(?:Hologram|Murgoth|Magnificent)\b/i.test(line) ||
+      /^Potential\b/i.test(line)
+    ) {
+      continue;
+    }
 
     let entry: PotentialLineEntry | null = null;
     const critDmg = line.match(/Critical Damage\s*:?\s*\+?(\d+)%/i);
@@ -449,7 +455,7 @@ export function parsePotentialLines(
     const dmg = !boss ? line.match(/Damage\s*:?\s*\+?(\d+)%/i) : null;
     const all = line.match(/All Stats?\s*:?\s*\+?(\d+)%/i);
     const meso = line.match(/Mesos? Obtained\s*:?\s*\+?(\d+)%/i);
-    const drop = line.match(/(?:Item Drop Rate|Drop)\s*:?\s*\+?(\d+)%/i);
+    const drop = line.match(/(?:[Il1\[\|]?tem\s*)?Drop(?:\s*Rate)?\s*:?\s*\+?(\d+)%/i);
     const critRate = line.match(/Critical Rate\s*:?\s*\+?(\d+)%/i);
     const mainStat = line.match(/(STR|DEX|INT|LUK|Max\s*HP|HP)\s*:?\s*\+?(\d+)%/i);
 
@@ -580,10 +586,11 @@ export function inferEquipSlot(
 function isGarbageTitleLine(clean: string): boolean {
   if (!clean) return true;
   if (
-    /^(?:Heroic|Interactive|Duration|Combat Power|Currently Equipped|Untradable|Can't Extend)/i.test(
+    /^(?:Heroic(?:\s*[:;.]|\s+(?:Untrad|Trad|Inter))|Interactive(?:\s*[:;.]|\s+(?:Untrad|Trad|Inter))|Duration\b|Combat Power\b|Currently Equipped\b|Untradable\b|Can't Extend\b)/i.test(
       clean,
     ) ||
-    /combat\s*power|amhat\s*pawar|power\s*increas/i.test(clean)
+    /combat\s*power|amhat\s*pawar|power\s*increas/i.test(clean) ||
+    /^\(?\s*Equipment\s*[|\s]\s*Pet\b|^EQUIPMENT\s*INVENTORY\b/i.test(clean)
   ) {
     return true;
   }

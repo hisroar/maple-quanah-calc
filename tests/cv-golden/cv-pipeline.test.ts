@@ -509,4 +509,68 @@ describe('CV & OCR Pipeline Golden Frame Verification (1080p & 1440p)', () => {
     assert.equal(parseUtcExpiryIso('Invalid date'), undefined);
     assert.equal(parseUtcExpiryIso(''), undefined);
   });
+
+  it('parses Heroic Awake Ring (= [tem Drop Rate +20%) and rejects left-aligned EQUIPMENT INVENTORY yellow title pixels', () => {
+    const awakeRing = parseTooltipFromLines({
+      titleLines: ['( Equipment | Pet', 'Heroic Awake Ring (Lv. 4)', 'Heroic: Untradable'],
+      slotHintLines: ['Accessory', 'Ring'],
+      bodyLines: [
+        'Required Job Shared',
+        'Required LevelLv. 120',
+        'STR +40',
+        'DEX +40',
+        'INT +40',
+        '(i LUK +40',
+        'MaxHP +4000',
+        'Attack Power +25',
+        "Star Force, Scroll, Bonus Stats Can't Enhance",
+      ],
+      potentialLinesRaw: [
+        '0 Potential : Legendary',
+        '= [tem Drop Rate +20%',
+        '= STR: +12%',
+        '= STR: +9%',
+        '® Bonus Potential : None',
+      ],
+      purpleSkillLines: [],
+      stars: 13,
+      starsConfidence: 0.85,
+      potentialTier: 'legendary',
+      potentialTierConfidence: 0.98,
+      jewelSockets: [{ index: 0, color: 'blue', confidence: 0.9 }],
+      hasExpiryBanner: false,
+    });
+    assert.equal(awakeRing.name.value, 'Heroic Awake Ring (Lv. 4)');
+    assert.equal(awakeRing.slot.value, 'ring');
+    assert.equal(awakeRing.stars.value, 0);
+    assert.equal(awakeRing.itemLevel.value, 120);
+    assert.equal(awakeRing.potentialTier.value, 'legendary');
+    assert.deepEqual(
+      awakeRing.potentialLines.map((p) => `${p.value.statKind}:${p.value.value}`),
+      ['dropPct:20', 'strPct:12', 'strPct:9'],
+    );
+    assert.equal(awakeRing.isTemporary.value, false);
+    assert.deepEqual(awakeRing.jewelSockets, []);
+    assert.deepEqual(awakeRing.equipSkills, []);
+
+    const leftTextFrame: RgbaFrame = {
+      width: 220,
+      height: 50,
+      data: new Uint8ClampedArray(220 * 50 * 4),
+    };
+    fillRect(leftTextFrame, { x: 0, y: 0, width: 220, height: 50 }, [44, 52, 66]);
+    for (let i = 0; i < 8; i++) {
+      fillRect(
+        leftTextFrame,
+        { x: 25 + i * 7, y: 12, width: 4, height: 4 },
+        [235, 202, 8],
+      );
+    }
+    const leftRes = countHeaderStars(
+      leftTextFrame,
+      { x: 18, y: 6, width: 174, height: 30 },
+      0.55,
+    );
+    assert.equal(leftRes.stars, 0);
+  });
 });
