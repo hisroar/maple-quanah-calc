@@ -1,0 +1,707 @@
+import {
+  QUANAH_EQUIP_SKILLS,
+  type EquipSlot,
+  type JewelColor,
+  type PotentialTier,
+  type QuanahEquipSkillId,
+} from '@maple-opt/rate-data';
+import type { StatMap } from '@maple-opt/damage-core';
+import type { ObservedStatWindow, PotentialLineEntry } from '@maple-opt/optimizer';
+import type {
+  ConfidenceField,
+  ConfidenceLevel,
+  JewelSocketRead,
+  ParsedStatWindow,
+  ParsedTooltipItem,
+} from './types.ts';
+
+export function toConfidenceLevel(score: number): ConfidenceLevel {
+  if (score >= 0.95) return 'green';
+  if (score >= 0.75) return 'amber';
+  return 'red';
+}
+
+export function makeConfidenceField<T>(
+  value: T,
+  confidence: number,
+  notes?: string,
+): ConfidenceField<T> {
+  return {
+    value,
+    confidence,
+    level: toConfidenceLevel(confidence),
+    notes,
+  };
+}
+
+function levenshtein(a: string, b: string): number {
+  const m = a.length;
+  const n = b.length;
+  const dp = new Int32Array((m + 1) * (n + 1));
+  for (let i = 0; i <= m; i++) dp[i * (n + 1)] = i;
+  for (let j = 0; j <= n; j++) dp[j] = j;
+
+  for (let i = 1; i <= m; i++) {
+    for (let j = 1; j <= n; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i * (n + 1) + j] = Math.min(
+        dp[(i - 1) * (n + 1) + j]! + 1,
+        dp[i * (n + 1) + (j - 1)]! + 1,
+        dp[(i - 1) * (n + 1) + (j - 1)]! + cost,
+      );
+    }
+  }
+  return dp[m * (n + 1) + n]!;
+}
+
+const SKILL_ALIASES: ReadonlyArray<{
+  readonly id: QuanahEquipSkillId;
+  readonly aliases: readonly string[];
+}> = [
+  { id: 'white_hole', aliases: ['white hole'] },
+  { id: 'dimensional_leap', aliases: ['dimensional leap'] },
+  {
+    id: 'hologram_registry',
+    aliases: ['[hologram] registry', 'hologram registry', 'registry'],
+  },
+  {
+    id: 'hologram_att_matt',
+    aliases: [
+      '[hologram] attack power & magic att enhancement',
+      'attack power & magic att enhancement',
+      '[hologram] att enhancement',
+      '[hologram] attack power',
+    ],
+  },
+  {
+    id: 'hologram_crit_dmg',
+    aliases: [
+      '[hologram] critical damage enhancement',
+      'critical damage enhancement',
+      '[hologram] crit damage enhancement',
+      'crit damage enhancement',
+    ],
+  },
+  {
+    id: 'hologram_dmg',
+    aliases: ['[hologram] damage enhancement', 'damage enhancement'],
+  },
+  {
+    id: 'hologram_boss_dmg',
+    aliases: [
+      '[hologram] boss damage increase enhancement',
+      'boss damage increase enhancement',
+      '[hologram] boss damage enhancement',
+    ],
+  },
+  {
+    id: 'hologram_ied',
+    aliases: [
+      '[hologram] ignore defense enhancement',
+      'ignore defense enhancement',
+      '[hologram] ied enhancement',
+    ],
+  },
+  {
+    id: 'hologram_warrior',
+    aliases: [
+      QUANAH_EQUIP_SKILLS.hologram_warrior.name.toLowerCase(),
+      '[hologram] warrior attack skill',
+      'raging blow/worldreaver',
+    ],
+  },
+  {
+    id: 'hologram_magician',
+    aliases: [
+      QUANAH_EQUIP_SKILLS.hologram_magician.name.toLowerCase(),
+      '[hologram] magician attack skill',
+      'chain lightning/bolt barrage',
+    ],
+  },
+  {
+    id: 'hologram_bowman',
+    aliases: [
+      QUANAH_EQUIP_SKILLS.hologram_bowman.name.toLowerCase(),
+      '[hologram] bowman attack skill',
+      'snipe/ultimate snipe',
+    ],
+  },
+  {
+    id: 'hologram_thief',
+    aliases: [
+      QUANAH_EQUIP_SKILLS.hologram_thief.name.toLowerCase(),
+      '[hologram] thief attack skill',
+      'showdown/shurrikane',
+    ],
+  },
+  {
+    id: 'hologram_pirate',
+    aliases: [
+      QUANAH_EQUIP_SKILLS.hologram_pirate.name.toLowerCase(),
+      '[hologram] pirate attack skill',
+      'cannon barrage/max cannon rainbow',
+    ],
+  },
+];
+
+export function matchQuanahSkillName(
+  rawText: string,
+): { readonly skillId: QuanahEquipSkillId; readonly confidence: number } | null {
+  const norm = rawText
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/lv\.?\s*\d+/gi, '')
+    .trim();
+  if (norm.length < 4) return null;
+
+  let bestId: QuanahEquipSkillId | null = null;
+  let bestScore = 0;
+
+  for (const entry of SKILL_ALIASES) {
+    for (const alias of entry.aliases) {
+      if (norm === alias) {
+        return { skillId: entry.id, confidence: 1.0 };
+      }
+      const dist = levenshtein(norm, alias);
+      const maxLen = Math.max(norm.length, alias.length);
+      const sim = 1 - dist / Math.max(1, maxLen);
+      if (sim > bestScore) {
+        bestScore = sim;
+        bestId = entry.id;
+      }
+    }
+  }
+
+  if (bestId && bestScore >= 0.58) {
+    return { skillId: bestId, confidence: bestScore };
+  }
+  return null;
+}
+
+export interface StatLineChecksumResult {
+  readonly statKey: 'STR' | 'DEX' | 'INT' | 'LUK' | 'HP' | 'ATT' | 'MATT' | 'ALL_STAT_PCT';
+  readonly total: number;
+  readonly base: number;
+  readonly sf: number;
+  readonly flame: number;
+  readonly confidence: number;
+  readonly repaired: boolean;
+  readonly checksumFailed: boolean;
+}
+
+const OCR_DIGIT_FIXES: Readonly<Record<string, string>> = {
+  O: '0',
+  o: '0',
+  D: '0',
+  I: '1',
+  l: '1',
+  '|': '1',
+  Z: '2',
+  S: '5',
+  s: '5',
+  B: '8',
+};
+
+function sanitizeIntToken(tok: string): number {
+  const cleaned = tok
+    .split('')
+    .map((c) => OCR_DIGIT_FIXES[c] ?? c)
+    .join('')
+    .replace(/[^0-9-]/g, '');
+  const val = Number.parseInt(cleaned, 10);
+  return Number.isFinite(val) ? val : 0;
+}
+
+function generateSingleHomoglyphVariants(raw: string): string[] {
+  const out = new Set<string>([raw]);
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i]!;
+    const fix = OCR_DIGIT_FIXES[ch];
+    if (fix) {
+      out.add(raw.slice(0, i) + fix + raw.slice(i + 1));
+    }
+    // Also tolerate single OCR digit confusion 0<->8 or 5<->6
+    if (ch === '8') out.add(`${raw.slice(0, i)}0${raw.slice(i + 1)}`);
+    if (ch === '0') out.add(`${raw.slice(0, i)}8${raw.slice(i + 1)}`);
+    if (ch === '5') out.add(`${raw.slice(0, i)}6${raw.slice(i + 1)}`);
+    if (ch === '6') out.add(`${raw.slice(0, i)}5${raw.slice(i + 1)}`);
+  }
+  return [...out];
+}
+
+export function parseStatLineWithChecksum(
+  rawLine: string,
+): StatLineChecksumResult | null {
+  const norm = rawLine.replace(/,/g, '').trim();
+  const match = norm.match(
+    /^(STR|DEX|INT|LUK|Max HP|HP|Attack Power|Magic ATT|ATT|MATT|A[lI1]{2}\s*Stats)\s*:\s*\+?([0-9OolISZB]+)(%?)(?:\s*\(\s*\+?([0-9OolISZB]+%?)(?:\s*\+?([0-9OolISZB]+))?(?:\s*\+?([0-9OolISZB]+))?\s*\))?/i,
+  );
+  if (!match) return null;
+
+  const rawLabel = match[1]!.toUpperCase();
+  const isAllStats = /^A[LI1]{2}\s*STATS$/.test(rawLabel);
+  const isPct = match[3] === '%' || isAllStats;
+  let statKey: StatLineChecksumResult['statKey'] = 'STR';
+  if (rawLabel === 'DEX') statKey = 'DEX';
+  else if (rawLabel === 'INT') statKey = 'INT';
+  else if (rawLabel === 'LUK') statKey = 'LUK';
+  else if (rawLabel === 'HP' || rawLabel === 'MAX HP') statKey = 'HP';
+  else if (rawLabel === 'ATTACK POWER' || rawLabel === 'ATT') statKey = 'ATT';
+  else if (rawLabel === 'MAGIC ATT' || rawLabel === 'MATT') statKey = 'MATT';
+  else if (isAllStats) statKey = 'ALL_STAT_PCT';
+
+  const rawTotal = match[2]!;
+  const p1 = match[4];
+  const p2 = match[5];
+  const p3 = match[6];
+
+  if (isPct || !p1) {
+    const val = sanitizeIntToken(rawTotal);
+    return {
+      statKey,
+      total: val,
+      base: p1 ? 0 : val,
+      sf: 0,
+      flame: p1 ? sanitizeIntToken(p1) : 0,
+      confidence: 0.96,
+      repaired: false,
+      checksumFailed: false,
+    };
+  }
+
+  const rawTotalClean = sanitizeIntToken(rawTotal);
+  const v1 = sanitizeIntToken(p1);
+  const v2 = p2 ? sanitizeIntToken(p2) : 0;
+  const v3 = p3 ? sanitizeIntToken(p3) : 0;
+  const hadPreCleanFix = /[OolISZB|]/.test(`${rawTotal}${p1}${p2 ?? ''}${p3 ?? ''}`);
+
+  // Format A: (base +sf +flame) => 3 numbers
+  // Format B: (+sf +flame) => 2 numbers, total = base + sf + flame where base >= 0, or if neither has '+' check exact sum
+  if (p3) {
+    if (rawTotalClean === v1 + v2 + v3) {
+      return {
+        statKey,
+        total: rawTotalClean,
+        base: v1,
+        sf: v2,
+        flame: v3,
+        confidence: hadPreCleanFix ? 0.9 : 0.99,
+        repaired: hadPreCleanFix,
+        checksumFailed: false,
+      };
+    }
+
+    // Attempt deterministic single-char repair across total or parts
+    for (const tv of generateSingleHomoglyphVariants(rawTotal)) {
+      const tNum = Number.parseInt(tv, 10);
+      if (!Number.isFinite(tNum)) continue;
+      if (tNum === v1 + v2 + v3) {
+        return {
+          statKey,
+          total: tNum,
+          base: v1,
+          sf: v2,
+          flame: v3,
+          confidence: 0.9,
+          repaired: true,
+          checksumFailed: false,
+        };
+      }
+    }
+    for (const p1v of generateSingleHomoglyphVariants(p1)) {
+      const n1 = Number.parseInt(p1v, 10);
+      if (Number.isFinite(n1) && rawTotalClean === n1 + v2 + v3) {
+        return {
+          statKey,
+          total: rawTotalClean,
+          base: n1,
+          sf: v2,
+          flame: v3,
+          confidence: 0.9,
+          repaired: true,
+          checksumFailed: false,
+        };
+      }
+    }
+    for (const p2v of generateSingleHomoglyphVariants(p2!)) {
+      const n2 = Number.parseInt(p2v, 10);
+      if (Number.isFinite(n2) && rawTotalClean === v1 + n2 + v3) {
+        return {
+          statKey,
+          total: rawTotalClean,
+          base: v1,
+          sf: n2,
+          flame: v3,
+          confidence: 0.9,
+          repaired: true,
+          checksumFailed: false,
+        };
+      }
+    }
+    for (const p3v of generateSingleHomoglyphVariants(p3)) {
+      const n3 = Number.parseInt(p3v, 10);
+      if (Number.isFinite(n3) && rawTotalClean === v1 + v2 + n3) {
+        return {
+          statKey,
+          total: rawTotalClean,
+          base: v1,
+          sf: v2,
+          flame: n3,
+          confidence: 0.9,
+          repaired: true,
+          checksumFailed: false,
+        };
+      }
+    }
+
+    return {
+      statKey,
+      total: rawTotalClean,
+      base: v1,
+      sf: v2,
+      flame: v3,
+      confidence: 0.5,
+      repaired: false,
+      checksumFailed: true,
+    };
+  }
+
+  // 2-part parenthetical: total = base + p1 + p2 if rawTotal >= p1 + p2, or simple total = v1 + v2
+  const baseDerived = Math.max(0, rawTotalClean - (v1 + v2));
+  return {
+    statKey,
+    total: rawTotalClean,
+    base: baseDerived,
+    sf: v1,
+    flame: v2,
+    confidence: 0.95,
+    repaired: false,
+    checksumFailed: false,
+  };
+}
+
+export function parsePotentialLines(
+  rawLines: readonly string[],
+  itemLevel: number,
+): readonly ConfidenceField<PotentialLineEntry>[] {
+  const results: ConfidenceField<PotentialLineEntry>[] = [];
+  const highLv = itemLevel >= 160;
+  const maxMainPct = highLv ? 13 : 12;
+
+  for (const raw of rawLines) {
+    const line = raw.trim();
+    if (!line || line.startsWith('[')) continue;
+
+    let entry: PotentialLineEntry | null = null;
+    const critDmg = line.match(/Critical Damage\s*\+?(\d+)%/i);
+    const cdr = line.match(/Cooldown.*?-\s*(\d+)\s*s/i);
+    const boss = line.match(/Boss.*?Damage\s*\+?(\d+)%/i);
+    const ied = line.match(/(?:Ignore.*?Defense|IED)\s*\+?(\d+)%/i);
+    const matt = line.match(/Magic ATT\s*\+?(\d+)%/i);
+    const att = !matt ? line.match(/ATT\s*\+?(\d+)%/i) : null;
+    const dmg = !boss ? line.match(/Damage\s*\+?(\d+)%/i) : null;
+    const all = line.match(/All Stats?\s*\+?(\d+)%/i);
+    const meso = line.match(/Mesos? Obtained\s*\+?(\d+)%/i);
+    const drop = line.match(/(?:Item Drop Rate|Drop)\s*\+?(\d+)%/i);
+    const critRate = line.match(/Critical Rate\s*\+?(\d+)%/i);
+    const mainStat = line.match(/(STR|DEX|INT|LUK|Max HP|HP)\s*\+?(\d+)%/i);
+
+    if (critDmg) {
+      entry = { statKind: 'critDmgPct', value: Number(critDmg[1]), label: line };
+    } else if (cdr) {
+      entry = { statKind: 'cdrSec', value: Number(cdr[1]), label: line };
+    } else if (boss) {
+      entry = { statKind: 'bossDmgPct', value: Number(boss[1]), label: line };
+    } else if (ied) {
+      entry = { statKind: 'iedPct', value: Number(ied[1]), label: line };
+    } else if (matt) {
+      entry = { statKind: 'mattPct', value: Number(matt[1]), label: line };
+    } else if (att) {
+      entry = { statKind: 'attPct', value: Number(att[1]), label: line };
+    } else if (dmg) {
+      entry = { statKind: 'dmgPct', value: Number(dmg[1]), label: line };
+    } else if (all) {
+      entry = { statKind: 'allStatPct', value: Number(all[1]), label: line };
+    } else if (meso) {
+      entry = { statKind: 'mesoPct', value: Number(meso[1]), label: line };
+    } else if (drop) {
+      entry = { statKind: 'dropPct', value: Number(drop[1]), label: line };
+    } else if (critRate) {
+      entry = { statKind: 'critRatePct', value: Number(critRate[1]), label: line };
+    } else if (mainStat) {
+      const k = mainStat[1]!.toUpperCase();
+      const v = Number(mainStat[2]);
+      const statKind =
+        k === 'DEX'
+          ? 'dexPct'
+          : k === 'INT'
+            ? 'intPct'
+            : k === 'LUK'
+              ? 'lukPct'
+              : k.includes('HP')
+                ? 'hpPct'
+                : 'strPct';
+      entry = { statKind, value: v, label: line };
+    }
+
+    if (entry) {
+      // Validate level-tier plausibility
+      const plausible =
+        entry.statKind === 'critDmgPct'
+          ? entry.value === 8
+          : entry.statKind === 'bossDmgPct' || entry.statKind === 'iedPct'
+            ? [15, 20, 30, 35, 40].includes(entry.value)
+            : entry.statKind === 'strPct' ||
+                entry.statKind === 'dexPct' ||
+                entry.statKind === 'intPct' ||
+                entry.statKind === 'lukPct' ||
+                entry.statKind === 'attPct' ||
+                entry.statKind === 'mattPct'
+              ? entry.value <= maxMainPct
+              : true;
+
+      results.push(makeConfidenceField(entry, plausible ? 0.97 : 0.72));
+    }
+  }
+
+  return results;
+}
+
+export function inferEquipSlot(name: string, lines: readonly string[]): EquipSlot | 'unknown' {
+  const hay = `${name} ${lines.join(' ')}`.toLowerCase();
+  if (/\b(gram|sabre|soul shooter|sword|staff|wand|claw|dagger|bow|weapon)\b/.test(hay)) {
+    return 'weapon';
+  }
+  if (/\b(keir|soul ring|medallion|charm|katara|scabbard|secondary)\b/.test(hay)) {
+    return 'secondary';
+  }
+  if (/\b(mitra|emblem)\b/.test(hay)) return 'emblem';
+  if (/\b(mapae|badge)\b/.test(hay)) return 'badge';
+  if (/\b(berserked|face|tattoo|condensation)\b/.test(hay)) return 'face';
+  if (/\b(eyepatch|eye|monocle|mark)\b/.test(hay)) return 'eye';
+  if (/\b(earring|earrings)\b/.test(hay)) return 'earring';
+  if (/\b(ring|rings|endless terror)\b/.test(hay)) return 'ring';
+  if (/\b(pendant|source of suffering|necklace)\b/.test(hay)) return 'pendant';
+  if (/\b(belt)\b/.test(hay)) return 'belt';
+  if (/\b(hat|helm|cap|crown)\b/.test(hay)) return 'hat';
+  if (/\b(top|shirt|mail|jacket)\b/.test(hay)) return 'top';
+  if (/\b(bottom|pants|trouser)\b/.test(hay)) return 'bottom';
+  if (/\b(overall)\b/.test(hay)) return 'overall';
+  if (/\b(shoe|shoes|boot|greave)\b/.test(hay)) return 'shoes';
+  if (/\b(glove|gloves|gauntlet)\b/.test(hay)) return 'gloves';
+  if (/\b(cape|cloak|wing)\b/.test(hay)) return 'cape';
+  if (/\b(shoulder|epaulet)\b/.test(hay)) return 'shoulder';
+  if (/\b(heart)\b/.test(hay)) return 'heart';
+  if (/\b(pocket|cup|spellbook)\b/.test(hay)) return 'pocket';
+  return 'unknown';
+}
+
+export function parseTooltipFromLines(params: {
+  readonly titleLines: readonly string[];
+  readonly bodyLines: readonly string[];
+  readonly potentialLinesRaw: readonly string[];
+  readonly purpleSkillLines: readonly string[];
+  readonly stars: number;
+  readonly starsConfidence: number;
+  readonly potentialTier: PotentialTier | 'none';
+  readonly potentialTierConfidence: number;
+  readonly jewelSockets: readonly JewelSocketRead[];
+  readonly hasExpiryBanner: boolean;
+  readonly expiryLines?: readonly string[];
+}): ParsedTooltipItem {
+  const title = params.titleLines[0] ?? 'Unknown Equipment';
+  let itemLevel = 200;
+  let lvConf = 0.8;
+
+  for (const l of [...params.titleLines, ...params.bodyLines]) {
+    const m = l.match(/(?:Req\s*Lev|Lv)\s*:?\s*(\d+)/i);
+    if (m) {
+      itemLevel = Number.parseInt(m[1]!, 10);
+      lvConf = 0.98;
+      break;
+    }
+  }
+
+  const slot = inferEquipSlot(title, params.bodyLines);
+  const baseStat: Record<string, number> = {};
+  const sfStat: Record<string, number> = {};
+  const flameStat: Record<string, number> = {};
+  let flameAllStatPct = 0;
+  let baseAttack = 0;
+  let sfAttack = 0;
+  let flameAttack = 0;
+  let checksumFailures = 0;
+  let checksumRepairs = 0;
+
+  for (const line of params.bodyLines) {
+    const res = parseStatLineWithChecksum(line);
+    if (!res) continue;
+    if (res.repaired) checksumRepairs++;
+    if (res.checksumFailed) checksumFailures++;
+
+    if (res.statKey === 'ATT' || res.statKey === 'MATT') {
+      baseAttack += res.base;
+      sfAttack += res.sf;
+      flameAttack += res.flame;
+    } else if (res.statKey === 'ALL_STAT_PCT') {
+      flameAllStatPct += res.total;
+    } else {
+      const k = res.statKey;
+      baseStat[k] = (baseStat[k] ?? 0) + res.base;
+      sfStat[k] = (sfStat[k] ?? 0) + res.sf;
+      flameStat[k] = (flameStat[k] ?? 0) + res.flame;
+    }
+  }
+
+  const potentialLines = parsePotentialLines(params.potentialLinesRaw, itemLevel);
+  const equipSkills: ConfidenceField<QuanahEquipSkillId>[] = [];
+  for (const rawSk of params.purpleSkillLines) {
+    const m = matchQuanahSkillName(rawSk);
+    if (m) {
+      equipSkills.push(makeConfidenceField(m.skillId, m.confidence));
+    }
+  }
+
+  const isTemp =
+    params.hasExpiryBanner || title.trim().startsWith('[Hologram]');
+  const expiryText =
+    params.expiryLines && params.expiryLines.length > 0
+      ? params.expiryLines.join(' ')
+      : params.hasExpiryBanner
+        ? 'Temporary Expiry Detected'
+        : undefined;
+
+  const scores = [
+    params.starsConfidence,
+    lvConf,
+    params.potentialTierConfidence,
+    checksumFailures > 0 ? 0.55 : checksumRepairs > 0 ? 0.9 : 0.98,
+    slot === 'unknown' ? 0.65 : 0.97,
+  ];
+  const overallConfidence =
+    scores.reduce((a, b) => a + b, 0) / scores.length;
+
+  return {
+    name: makeConfidenceField(title, title === 'Unknown Equipment' ? 0.45 : 0.96),
+    slot: makeConfidenceField(slot, slot === 'unknown' ? 0.6 : 0.96),
+    stars: makeConfidenceField(params.stars, params.starsConfidence),
+    itemLevel: makeConfidenceField(itemLevel, lvConf),
+    baseStat: baseStat as StatMap,
+    sfStat: sfStat as StatMap,
+    flameStat: flameStat as StatMap,
+    flameAllStatPct: flameAllStatPct > 0 ? flameAllStatPct : undefined,
+    baseAttack,
+    sfAttack,
+    flameAttack,
+    potentialTier: makeConfidenceField(
+      params.potentialTier,
+      params.potentialTierConfidence,
+    ),
+    potentialLines,
+    equipSkills,
+    jewelSockets: params.jewelSockets,
+    isTemporary: makeConfidenceField(isTemp, isTemp ? 0.98 : 0.96),
+    expiryText,
+    checksumFailures,
+    checksumRepairs,
+    overallConfidence,
+    rawLines: [
+      ...params.titleLines,
+      ...params.bodyLines,
+      ...params.potentialLinesRaw,
+      ...params.purpleSkillLines,
+    ],
+  };
+}
+
+export function parseStatWindowFromLines(
+  lines: readonly string[],
+): ParsedStatWindow {
+  let className: string | undefined;
+  let level: number | undefined;
+  let combatPower: number | undefined;
+  let str: number | undefined;
+  let dex: number | undefined;
+  let intStat: number | undefined;
+  let luk: number | undefined;
+  let attack: number | undefined;
+  let damagePct: number | undefined;
+  let bossDamagePct: number | undefined;
+  let iedPct: number | undefined;
+  let critRatePct: number | undefined;
+  let critDamagePct: number | undefined;
+
+  for (const raw of lines) {
+    const l = raw.replace(/,/g, '').replace(/\s*\.\s*/g, '.').trim();
+    const clsM = l.match(/Class\s*:\s*([A-Za-z ]+?)(?=\s+Level|\s*$)/i);
+    if (clsM) className = clsM[1]!.trim();
+
+    const lvM = l.match(/Level\s*:\s*(\d+)/i);
+    if (lvM) level = Number.parseInt(lvM[1]!, 10);
+
+    const cpM = l.match(/Combat Power\s*:\s*(\d+)/i);
+    if (cpM) combatPower = Number.parseInt(cpM[1]!, 10);
+
+    const strM = l.match(/\bSTR\s*:\s*(\d+)/i);
+    if (strM) str = Number.parseInt(strM[1]!, 10);
+
+    const dexM = l.match(/\bDEX\s*:\s*(\d+)/i);
+    if (dexM) dex = Number.parseInt(dexM[1]!, 10);
+
+    const intM = l.match(/\bINT\s*:\s*(\d+)/i);
+    if (intM) intStat = Number.parseInt(intM[1]!, 10);
+
+    const lukM = l.match(/\bLUK\s*:\s*(\d+)/i);
+    if (lukM) luk = Number.parseInt(lukM[1]!, 10);
+
+    const attM = l.match(/\b(?:ATT|MATT)\s*:\s*(\d+)/i);
+    if (attM) attack = Number.parseInt(attM[1]!, 10);
+
+    const bossM = l.match(/Boss Damage\s*:\s*([0-9.]+)%/i);
+    if (bossM) bossDamagePct = Number.parseFloat(bossM[1]!);
+
+    const dmgM =
+      !bossM && !/Critical/i.test(l) ? l.match(/\bDamage\s*:\s*([0-9.]+)%/i) : null;
+    if (dmgM) damagePct = Number.parseFloat(dmgM[1]!);
+
+    const iedM = l.match(/Ignore DEF\s*:\s*([0-9.]+)%/i);
+    if (iedM) iedPct = Number.parseFloat(iedM[1]!);
+
+    const crM = l.match(/Critical Rate\s*:\s*([0-9.]+)%/i);
+    if (crM) critRatePct = Number.parseFloat(crM[1]!);
+
+    const cdM = l.match(/Critical Damage\s*:\s*([0-9.]+)%/i);
+    if (cdM) critDamagePct = Number.parseFloat(cdM[1]!);
+  }
+
+  const foundCount = [
+    combatPower,
+    str,
+    dex,
+    attack,
+    bossDamagePct,
+    iedPct,
+    critDamagePct,
+  ].filter((x) => x !== undefined).length;
+  const overallConfidence = Math.min(0.99, 0.45 + foundCount * 0.08);
+
+  return {
+    className: className ? makeConfidenceField(className, 0.96) : undefined,
+    level: level !== undefined ? makeConfidenceField(level, 0.98) : undefined,
+    observed: {
+      combatPower,
+      str,
+      dex,
+      int: intStat,
+      luk,
+      attack,
+      damagePct,
+      bossDamagePct,
+      iedPct,
+      critRatePct,
+      critDamagePct,
+    },
+    overallConfidence,
+    rawLines: lines,
+  };
+}

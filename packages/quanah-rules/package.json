@@ -1,0 +1,14 @@
+{
+  "name": "@maple-opt/quanah-rules",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@maple-opt/damage-core": "workspace:*",
+    "@maple-opt/prob-core": "workspace:*",
+    "@maple-opt/rate-data": "workspace:*"
+  }
+}

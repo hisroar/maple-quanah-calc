@@ -1,0 +1,16 @@
+{
+  "name": "@maple-opt/optimizer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@maple-opt/rate-data": "workspace:*",
+    "@maple-opt/prob-core": "workspace:*",
+    "@maple-opt/damage-core": "workspace:*",
+    "@maple-opt/quanah-rules": "workspace:*",
+    "@maple-opt/heroic-rules": "workspace:*"
+  }
+}

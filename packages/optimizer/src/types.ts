@@ -1,0 +1,270 @@
+import type {
+  EquipSlot,
+  JewelColor,
+  LibaeArmorSlot,
+  OptimizationMode,
+  PotentialStatKind,
+  PotentialTier,
+  QuanahBuildId,
+  QuanahEquipSkillId,
+} from '@maple-opt/rate-data';
+import type { StarForceEventFlags } from '@maple-opt/prob-core';
+import type {
+  CharacterSnapshot,
+  CombatContext,
+  DamageEvaluation,
+  StatEquivalences,
+  StatMap,
+} from '@maple-opt/damage-core';
+import type {
+  ActiveEquipSkillsEvaluation,
+  JewelInstance,
+} from '@maple-opt/quanah-rules';
+
+export type ServerMode = 'quanah' | 'heroic';
+
+export type SpareCategory =
+  | 'libae'
+  | 'cra'
+  | 'gollux'
+  | 'arcane'
+  | 'eternal'
+  | 'pitched'
+  | 'mapae'
+  | 'default';
+
+export type UpgradeCurrency =
+  | 'quanah_crystal'
+  | 'mapae_fragment'
+  | 'dust'
+  | 'bytes'
+  | 'meso';
+
+export type UpgradeSystem =
+  | 'starforce'
+  | 'potential'
+  | 'flame'
+  | 'jewel'
+  | 'equip_skill';
+
+export type UpgradeSortMetric =
+  | 'fdPerHour'
+  | 'fdPer1kQc'
+  | 'fdPerMapaeFrag'
+  | 'fdPer1BMeso'
+  | 'fdGainPct'
+  | 'expectedCost';
+
+export interface PotentialLineEntry {
+  readonly statKind: PotentialStatKind;
+  readonly value: number;
+  readonly label?: string;
+}
+
+export interface EquipmentItem {
+  readonly id: string;
+  readonly name: string;
+  readonly slot: EquipSlot;
+  readonly itemLevel: number;
+  readonly stars: number;
+  readonly maxStars?: number;
+  readonly baseStat: StatMap;
+  readonly sfStat: StatMap;
+  readonly flameStat: StatMap;
+  readonly flameAllStatPct?: number;
+  readonly flameBossDmgPct?: number;
+  readonly flameDmgPct?: number;
+  readonly baseAttack: number;
+  readonly sfAttack: number;
+  readonly flameAttack: number;
+  readonly baseWeaponAttack?: number;
+  readonly isFlameAdvantaged: boolean;
+  readonly potentialTier: PotentialTier | 'none';
+  readonly potentialLines: readonly PotentialLineEntry[];
+  readonly ownedSpares: number;
+  readonly isLibae?: boolean;
+  readonly isHologram?: boolean;
+  readonly isMapaeBadge?: boolean;
+  readonly expiresAtIso?: string;
+  readonly equipSkills?: readonly QuanahEquipSkillId[];
+  readonly socketColors?: readonly (JewelColor | 'locked')[];
+  readonly socketedJewels?: readonly (JewelInstance | null)[];
+  readonly spareCategory?: SpareCategory;
+}
+
+export interface BagArmorKeeper {
+  readonly id: string;
+  readonly name: string;
+  readonly slot: LibaeArmorSlot;
+  readonly equipSkills: readonly QuanahEquipSkillId[];
+  readonly socketColors: readonly (JewelColor | 'locked')[];
+  readonly stars?: number;
+  readonly notes?: string;
+}
+
+export interface ObservedStatWindow {
+  readonly combatPower?: number;
+  readonly str?: number;
+  readonly dex?: number;
+  readonly int?: number;
+  readonly luk?: number;
+  readonly hp?: number;
+  readonly attack?: number;
+  readonly attackPct?: number;
+  readonly damagePct?: number;
+  readonly bossDamagePct?: number;
+  readonly iedPct?: number;
+  readonly critRatePct?: number;
+  readonly critDamagePct?: number;
+}
+
+export interface FarmRates {
+  readonly qcPerHour: number;
+  readonly mapaeFragmentsPerHour: number;
+  readonly dustPerHour: number;
+  readonly bytesPerHour: number;
+  readonly mesosPerHour: number;
+  readonly spareHoursByCategory: Readonly<Record<string, number>>;
+}
+
+export interface MapaeModuleLevels {
+  readonly powerLv: number;
+  readonly survivalLv: number;
+  readonly efficiencyLv: number;
+}
+
+export interface CharacterState {
+  readonly id: string;
+  readonly name: string;
+  readonly serverMode: ServerMode;
+  readonly classId: string;
+  readonly level: number;
+  readonly equipped: readonly EquipmentItem[];
+  readonly bagKeepers: readonly BagArmorKeeper[];
+  readonly looseJewels: readonly JewelInstance[];
+  readonly dustHeld: number;
+  readonly bytesHeld: number;
+  readonly quanahWorldBuffEnabled: boolean;
+  readonly mapaeModules?: MapaeModuleLevels;
+  readonly jewelsAffectedByStatPct: boolean;
+  readonly observedStats?: ObservedStatWindow;
+  readonly baseUnaffectedStat?: StatMap;
+  readonly baseScaledStat?: StatMap;
+  readonly baseStatPct?: StatMap;
+  readonly baseAllStatPct?: number;
+  readonly baseAttack?: number;
+  readonly baseAttackPct?: number;
+  readonly baseDamagePct?: number;
+  readonly baseBossDamagePct?: number;
+  readonly baseCritRatePct?: number;
+  readonly baseCritDamagePct?: number;
+  readonly baseIedSources?: readonly number[];
+  readonly baseFinalDamageSources?: readonly number[];
+}
+
+export interface OptimizerConfig {
+  readonly serverMode: ServerMode;
+  readonly optimizationMode: OptimizationMode;
+  readonly hybridInQuanahWeight?: number;
+  readonly combatContext: CombatContext;
+  readonly sfEvents?: StarForceEventFlags;
+  readonly sfSafeguard15To17?: boolean;
+  readonly heroicCubePreference?: 'auto' | 'bright' | 'glowing';
+  readonly heroicFlameType?: 'eternal' | 'powerful';
+  readonly dmt?: boolean;
+  readonly farmRates: FarmRates;
+  readonly targetBuild18of18?: QuanahBuildId;
+  readonly mcTrials?: number;
+  readonly sortBy?: UpgradeSortMetric;
+}
+
+export interface ReconciledCharacter {
+  readonly snapshot: CharacterSnapshot;
+  readonly evaluation: DamageEvaluation;
+  readonly equivalences: StatEquivalences;
+  readonly activeEquipSkills: ActiveEquipSkillsEvaluation;
+  readonly baselineOffset: {
+    readonly primaryStatDelta: number;
+    readonly attackDelta: number;
+    readonly bossDmgDelta: number;
+    readonly critDmgDelta: number;
+    readonly iedDeltaPct: number;
+  };
+  readonly calibrationFactor: number;
+  readonly cpBaseline: number;
+  readonly hiddenQuanahFdPct: number;
+}
+
+export interface UpgradeCandidate {
+  readonly id: string;
+  readonly itemId: string;
+  readonly itemName: string;
+  readonly slot: EquipSlot | 'account';
+  readonly system: UpgradeSystem;
+  readonly title: string;
+  readonly detail: string;
+  readonly fdGainPct: number;
+  readonly postLeapFdGainPct: number;
+  readonly effectiveFdGainPct: number;
+  readonly cpDeltaPct: number;
+  readonly isCpTrap: boolean;
+  readonly currency: UpgradeCurrency;
+  readonly expectedCost: number;
+  readonly p50Cost: number;
+  readonly p90Cost: number;
+  readonly expectedRollsOrAttempts: number;
+  readonly expectedBooms: number;
+  readonly zeroBoomProbability: number;
+  readonly farmingHours: number;
+  readonly sparesOwned: number;
+  readonly sparesNeeded: number;
+  readonly recommendedModeSummary: string;
+  readonly transfersOnWorldLeap: boolean;
+  readonly blocked: boolean;
+  readonly blockedReason?: string;
+  readonly efficiency: {
+    readonly fdPerHour: number;
+    readonly fdPer1kQc: number;
+    readonly fdPerMapaeFrag: number;
+    readonly fdPer1BMeso: number;
+  };
+  readonly apply: (state: CharacterState) => CharacterState;
+}
+
+export interface BlockedItemNotice {
+  readonly itemId: string;
+  readonly itemName: string;
+  readonly slot: EquipSlot;
+  readonly category: 'hologram_temporary' | 'mapae_badge';
+  readonly expiresAtIso?: string;
+  readonly reason: string;
+}
+
+export interface OptimizationReport {
+  readonly reconciled: ReconciledCharacter;
+  readonly candidates: readonly UpgradeCandidate[];
+  readonly blockedNotices: readonly BlockedItemNotice[];
+  readonly elapsedMs: number;
+}
+
+export interface RoadmapStep {
+  readonly stepNumber: number;
+  readonly candidate: UpgradeCandidate;
+  readonly costSpent: number;
+  readonly hoursSpent: number;
+  readonly cumulativeFdGainPct: number;
+  readonly remainingBudget: number;
+}
+
+export interface BudgetRoadmapResult {
+  readonly budgetType: 'hours' | UpgradeCurrency;
+  readonly initialBudget: number;
+  readonly totalCostSpent: number;
+  readonly totalHoursSpent: number;
+  readonly cumulativeFdGainPct: number;
+  readonly steps: readonly RoadmapStep[];
+  readonly initialState: CharacterState;
+  readonly finalState: CharacterState;
+  readonly initialReconciled: ReconciledCharacter;
+  readonly finalReconciled: ReconciledCharacter;
+}
