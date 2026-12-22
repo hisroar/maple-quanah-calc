@@ -356,6 +356,12 @@ export function GearGridView({
   const [selectedId, setSelectedId] = useState<string>(
     charState.equipped[0]?.id ?? '',
   );
+  const [pendingSlot, setPendingSlot] = useState<{
+    readonly key: string;
+    readonly slot: EquipSlot;
+    readonly slotIndex: number;
+    readonly label: string;
+  } | null>(null);
   const [showJsonPanel, setShowJsonPanel] = useState(false);
   const [jsonBuffer, setJsonBuffer] = useState('');
   const [jsonMsg, setJsonMsg] = useState('');
@@ -424,8 +430,9 @@ export function GearGridView({
     };
   }, [charState.equipped, charState.serverMode]);
 
-  const selectedItem =
-    charState.equipped.find((e) => e.id === selectedId) ?? charState.equipped[0];
+  const selectedItem = pendingSlot
+    ? undefined
+    : (charState.equipped.find((e) => e.id === selectedId) ?? charState.equipped[0]);
 
   const selectedCaps = selectedItem
     ? classifyEquipmentCapabilities(selectedItem.name, selectedItem.slot, {
@@ -436,9 +443,10 @@ export function GearGridView({
     : undefined;
 
   const slotCatalogOptions = useMemo(() => {
-    if (!selectedItem) return [];
-    return getEquipmentCatalogForSlot(selectedItem.slot, charState.serverMode);
-  }, [selectedItem, charState.serverMode]);
+    const activeSlot = selectedItem?.slot ?? pendingSlot?.slot;
+    if (!activeSlot) return [];
+    return getEquipmentCatalogForSlot(activeSlot, charState.serverMode);
+  }, [selectedItem, pendingSlot, charState.serverMode]);
 
   const matchedCatalogId = useMemo(() => {
     if (!selectedItem) return '';
@@ -513,21 +521,11 @@ export function GearGridView({
     });
   };
 
-  const handleAddItemForSlot = (slot: EquipSlot, slotIndex: number, label: string) => {
-    const options = getEquipmentCatalogForSlot(slot, charState.serverMode);
-    let chosen: EquipmentCatalogItem | undefined;
-    if (slot === 'ring' && slotIndex === 3) {
-      // Default 4th ring slot to Ring of Restraint (Oz Ring) so bossing = 3 stat rings + Oz
-      chosen = options.find((o) => o.id === 'ring-oz-restraint') ?? options[0];
-    } else if (charState.serverMode === 'quanah') {
-      chosen =
-        options.find((o) => o.isLibae) ??
-        options.find((o) => o.isMapaeBadge) ??
-        options[0];
-    } else {
-      chosen = options[0];
-    }
-
+  const handleCreateItemInSlot = (
+    slot: EquipSlot,
+    label: string,
+    chosen?: EquipmentCatalogItem,
+  ) => {
     const baseCreated: EquipmentItem = {
       id: `item-${slot}-${Date.now()}`,
       name: `New ${label}`,
@@ -558,7 +556,15 @@ export function GearGridView({
       ...charState,
       equipped: [...charState.equipped, created],
     });
+    setPendingSlot(null);
     setSelectedId(created.id);
+  };
+
+  const handlePickPresetForPendingSlot = (catalogId: string) => {
+    if (!pendingSlot || !catalogId) return;
+    const entry = slotCatalogOptions.find((o) => o.id === catalogId);
+    if (!entry) return;
+    handleCreateItemInSlot(pendingSlot.slot, pendingSlot.label, entry);
   };
 
   const handleDeleteSelected = () => {
@@ -589,12 +595,19 @@ export function GearGridView({
     updateItem({ potentialLines: nextLines });
   };
 
+  const handleClearAllGear = () => {
+    onUpdateChar({ ...charState, equipped: [] });
+    setSelectedId('');
+    setPendingSlot(null);
+  };
+
   const handleLoadPreset = () => {
     const preset =
       charState.serverMode === 'quanah'
         ? EREL_QUANAH_PRESET.equipped
         : ANGELIC_BUSTER_HEROIC_PRESET.equipped;
     onUpdateChar({ ...charState, equipped: preset });
+    setPendingSlot(null);
     setSelectedId(preset[0]?.id ?? '');
   };
 
@@ -608,6 +621,7 @@ export function GearGridView({
     try {
       const parsed = importCharacterJson(jsonBuffer, charState);
       onUpdateChar({ ...parsed, id: charState.id });
+      setPendingSlot(null);
       setSelectedId(parsed.equipped[0]?.id ?? '');
       setJsonMsg('✓ Imported JSON and autosaved.');
     } catch (err) {
@@ -638,8 +652,17 @@ export function GearGridView({
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ color: 'var(--accent-terracotta)' }}
+                onClick={handleClearAllGear}
+                disabled={charState.equipped.length === 0}
+              >
+                Clear All Gear
+              </button>
               <button type="button" className="btn btn-sm" onClick={handleLoadPreset}>
-                Reset Sample Gear
+                Load Sample Gear
               </button>
               <button
                 type="button"
@@ -790,24 +813,33 @@ export function GearGridView({
 
               const item = cellItemMap.get(cell.key);
               if (!item) {
+                const isPendingSel = pendingSlot?.key === cell.key;
                 return (
                   <button
                     key={cell.key}
                     type="button"
-                    className="ms-equip-tile empty"
+                    className={`ms-equip-tile empty ${isPendingSel ? 'selected' : ''}`}
                     style={gridStyle}
-                    onClick={() =>
-                      handleAddItemForSlot(cell.slot!, cell.slotIndex ?? 0, cell.label)
-                    }
-                    title={`Click to add ${cell.label}`}
+                    onClick={() => {
+                      setSelectedId('');
+                      setPendingSlot({
+                        key: cell.key,
+                        slot: cell.slot!,
+                        slotIndex: cell.slotIndex ?? 0,
+                        label: cell.label,
+                      });
+                    }}
+                    title={`Click to choose ${cell.label}`}
                   >
                     <span className="ms-tile-slot">{cell.label}</span>
-                    <span style={{ fontSize: 10 }}>+ Add</span>
+                    <span style={{ fontSize: 10 }}>
+                      {isPendingSel ? 'Picking…' : '+ Add'}
+                    </span>
                   </button>
                 );
               }
 
-              const isSel = selectedItem?.id === item.id;
+              const isSel = !pendingSlot && selectedItem?.id === item.id;
               const tierClass = `tier-${item.potentialTier}`;
               const flameScore = computeExactFlameScore(
                 item,
@@ -830,7 +862,10 @@ export function GearGridView({
                   type="button"
                   className={`ms-equip-tile ${tierClass} ${isSel ? 'selected' : ''}`}
                   style={gridStyle}
-                  onClick={() => setSelectedId(item.id)}
+                  onClick={() => {
+                    setPendingSlot(null);
+                    setSelectedId(item.id);
+                  }}
                   title={`${item.name} (Lv. ${item.itemLevel})`}
                 >
                   <div className="ms-tile-top">
@@ -892,7 +927,10 @@ export function GearGridView({
                     key={item.id}
                     type="button"
                     className={`btn btn-sm ${selectedItem?.id === item.id ? 'btn-primary' : ''}`}
-                    onClick={() => setSelectedId(item.id)}
+                    onClick={() => {
+                      setPendingSlot(null);
+                      setSelectedId(item.id);
+                    }}
                   >
                     {item.name} (★{item.stars})
                   </button>
@@ -1481,11 +1519,60 @@ export function GearGridView({
                 )}
               </div>
             </>
+          ) : pendingSlot ? (
+            <div className="surface-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div className="panel-header" style={{ marginBottom: 0 }}>
+                <div>
+                  <h3 className="panel-title">Add {pendingSlot.label}</h3>
+                  <div className="panel-subtitle">
+                    Choose an equipment piece from the dropdown below to pre-fill its level, base stats, and icon.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setPendingSlot(null)}
+                >
+                  Cancel
+                </button>
+              </div>
+
+              {slotCatalogOptions.length > 0 && (
+                <div className="field">
+                  <label htmlFor="add-gear-preset">Equipment Preset</label>
+                  <select
+                    id="add-gear-preset"
+                    className="select"
+                    value=""
+                    onChange={(e) => handlePickPresetForPendingSlot(e.target.value)}
+                  >
+                    <option value="">— Select {pendingSlot.label} to equip —</option>
+                    {slotCatalogOptions.map((opt) => (
+                      <option key={opt.id} value={opt.id}>
+                        {opt.name} (Lv. {opt.itemLevel}
+                        {opt.quanahOnly ? ' · Quanah Only' : ''}
+                        {opt.isSpecialSkillRing ? ' · Oz Ring' : ''})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="divider" style={{ margin: '2px 0' }} />
+
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => handleCreateItemInSlot(pendingSlot.slot, pendingSlot.label)}
+              >
+                + Create Custom Blank {pendingSlot.label}
+              </button>
+            </div>
           ) : (
             <div className="surface-panel">
               <div className="panel-title">Select a slot on the Equipment Grid</div>
               <p className="panel-subtitle">
-                Click any slot on the left to inspect or add a gear piece.
+                Click any slot on the left to inspect an equipped piece or pick a preset for an empty slot.
               </p>
             </div>
           )}
