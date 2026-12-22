@@ -195,3 +195,57 @@ test('lockPotential keeps Drop/Meso potential lines untouched while still optimi
     'Locked potential item should still receive Flame candidates',
   );
 });
+
+test('bossing-only swap piece is included in Bossing mode and skipped in Mobbing mode', () => {
+  const bossPendant = {
+    id: 'test-boss-dom-pendant',
+    name: 'Dominator Pendant',
+    slot: 'pendant' as const,
+    itemLevel: 140,
+    stars: 17,
+    maxStars: 22,
+    baseStat: { STR: 20, DEX: 20, INT: 20, LUK: 20 },
+    sfStat: { STR: 58, DEX: 58, INT: 58, LUK: 58 },
+    flameStat: { STR: 20 },
+    baseAttack: 3,
+    sfAttack: 17,
+    flameAttack: 0,
+    isFlameAdvantaged: true,
+    potentialTier: 'epic' as const,
+    potentialLines: [{ statKind: 'strPct' as const, value: 6, label: 'STR +6%' }],
+    ownedSpares: 2,
+    gearRole: 'bossing' as const,
+    spareCategory: 'default' as const,
+  };
+
+  const state = {
+    ...EREL_QUANAH_PRESET,
+    equipped: [...EREL_QUANAH_PRESET.equipped, bossPendant],
+  };
+
+  const bossReport = enumerateUpgradeCandidates(state, {
+    serverMode: 'quanah',
+    optimizationMode: 'in_quanah',
+    combatContext: { isBoss: true, enemyPdrPct: 300 },
+    farmRates: DEFAULT_QUANAH_FARM_RATES,
+    mcTrials: 100,
+  });
+  assert.equal(
+    bossReport.candidates.some((c) => c.itemId === bossPendant.id),
+    true,
+    'Bossing-only piece must be optimized in Bossing mode',
+  );
+
+  const mobReport = enumerateUpgradeCandidates(state, {
+    serverMode: 'quanah',
+    optimizationMode: 'in_quanah',
+    combatContext: { isBoss: false, enemyPdrPct: 0 },
+    farmRates: DEFAULT_QUANAH_FARM_RATES,
+    mcTrials: 100,
+  });
+  assert.equal(
+    mobReport.candidates.some((c) => c.itemId === bossPendant.id),
+    false,
+    'Bossing-only piece should be skipped in Mobbing mode',
+  );
+});

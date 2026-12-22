@@ -660,6 +660,9 @@ export function enumerateUpgradeCandidates(
       });
       continue;
     }
+    if (item.gearRole === 'bossing' && config.combatContext.isBoss === false) {
+      continue;
+    }
 
     const caps = classifyEquipmentCapabilities(item.name, item.slot, {
       isMapaeBadge: item.isMapaeBadge,

@@ -210,7 +210,11 @@ function buildPatchFromCatalog(
     isSpecialSkillRing: Boolean(entry.isSpecialSkillRing),
     isHologram: false,
     spareCategory: entry.spareCategory,
-    gearRole: entry.defaultRole ?? (existing?.gearRole === 'mobbing' && !entry.isSpecialSkillRing ? 'mobbing' : 'damage'),
+    gearRole:
+      entry.defaultRole ??
+      (entry.isSpecialSkillRing
+        ? 'bossing'
+        : existing?.gearRole ?? 'damage'),
     flameStat: entry.canFlame ? (existing?.flameStat ?? {}) : {},
     flameAttack: entry.canFlame ? (existing?.flameAttack ?? 0) : 0,
     flameAllStatPct: entry.canFlame ? existing?.flameAllStatPct : 0,
@@ -348,11 +352,94 @@ function buildValidPotentialOptions(
   return combined;
 }
 
+type GridPresetView = 'bossing' | 'drop';
+
+function isItemOzRing(item: EquipmentItem, serverMode: 'quanah' | 'heroic'): boolean {
+  return (
+    item.isSpecialSkillRing ??
+    classifyEquipmentCapabilities(item.name, item.slot, { serverMode }).isSpecialSkillRing
+  );
+}
+
+function isItemVisibleInPreset(
+  item: EquipmentItem,
+  preset: GridPresetView,
+  serverMode: 'quanah' | 'heroic',
+): boolean {
+  const role = item.gearRole ?? 'damage';
+  if (role === 'drop' || role === 'mobbing') {
+    return preset === 'drop';
+  }
+  if (role === 'bossing') {
+    return preset === 'bossing';
+  }
+  if (isItemOzRing(item, serverMode)) {
+    return preset === 'bossing';
+  }
+  // 'damage' (default) = Shared across both Bossing & Drop/Farm presets
+  return true;
+}
+
+function buildPresetGridLayout(
+  equipped: readonly EquipmentItem[],
+  preset: GridPresetView,
+  serverMode: 'quanah' | 'heroic',
+): {
+  readonly cellMap: Map<string, EquipmentItem>;
+  readonly overflow: readonly EquipmentItem[];
+  readonly visibleItems: readonly EquipmentItem[];
+} {
+  const visibleItems = equipped.filter((item) =>
+    isItemVisibleInPreset(item, preset, serverMode),
+  );
+  const bySlot = new Map<EquipSlot, EquipmentItem[]>();
+  for (const item of visibleItems) {
+    const arr = bySlot.get(item.slot) ?? [];
+    arr.push(item);
+    bySlot.set(item.slot, arr);
+  }
+
+  const cellMap = new Map<string, EquipmentItem>();
+  const placedIds = new Set<string>();
+
+  // In Bossing View, place Oz rings neatly in Ring 4 (ring-3) and stat rings in Ring 1-3
+  if (preset === 'bossing') {
+    const rings = bySlot.get('ring') ?? [];
+    const ozRings = rings.filter((r) => isItemOzRing(r, serverMode));
+    const statRings = rings.filter((r) => !isItemOzRing(r, serverMode));
+    for (let i = 0; i < Math.min(3, statRings.length); i++) {
+      const r = statRings[i]!;
+      cellMap.set(`ring-${i}`, r);
+      placedIds.add(r.id);
+    }
+    const ring4 = ozRings[0] ?? statRings[3];
+    if (ring4) {
+      cellMap.set('ring-3', ring4);
+      placedIds.add(ring4.id);
+    }
+  }
+
+  for (const cell of MAPLE_EQUIP_SLOTS) {
+    if (!cell.slot) continue;
+    if (preset === 'bossing' && cell.slot === 'ring') continue;
+    const list = bySlot.get(cell.slot);
+    const item = list?.[cell.slotIndex ?? 0];
+    if (item) {
+      cellMap.set(cell.key, item);
+      placedIds.add(item.id);
+    }
+  }
+
+  const overflow = visibleItems.filter((i) => !placedIds.has(i.id));
+  return { cellMap, overflow, visibleItems };
+}
+
 export function GearGridView({
   charState,
   reconciled,
   onUpdateChar,
 }: GearGridViewProps) {
+  const [gridPreset, setGridPreset] = useState<GridPresetView>('bossing');
   const [selectedId, setSelectedId] = useState<string>(
     charState.equipped[0]?.id ?? '',
   );
@@ -371,68 +458,87 @@ export function GearGridView({
   const secondaryStat = profile.secondaryStats[0] ?? 'DEX';
   const eq = reconciled.equivalences;
 
-  // Map equipped items onto authentic MapleStory 7x6 Equipment Inventory cells
-  const { cellItemMap, overflowItems, totalStars, legendaryCount, ringSummary } = useMemo(() => {
-    const bySlot = new Map<EquipSlot, EquipmentItem[]>();
+  // Map equipped items onto authentic MapleStory 7x6 Equipment Inventory cells for active + opposite preset
+  const {
+    cellItemMap,
+    otherCellItemMap,
+    overflowItems,
+    visibleItems,
+    totalStars,
+    legendaryCount,
+    ringSummary,
+    dropSummary,
+    presetCounts,
+  } = useMemo(() => {
+    const activeLayout = buildPresetGridLayout(
+      charState.equipped,
+      gridPreset,
+      charState.serverMode,
+    );
+    const otherPreset: GridPresetView = gridPreset === 'bossing' ? 'drop' : 'bossing';
+    const otherLayout = buildPresetGridLayout(
+      charState.equipped,
+      otherPreset,
+      charState.serverMode,
+    );
+
     let starsSum = 0;
     let legSum = 0;
+    let rawDropPct = 0;
+    let rawMesoPct = 0;
+    let hasGreed = false;
 
-    for (const item of charState.equipped) {
-      const arr = bySlot.get(item.slot) ?? [];
-      arr.push(item);
-      bySlot.set(item.slot, arr);
+    for (const item of activeLayout.visibleItems) {
       starsSum += item.stars;
       if (item.potentialTier === 'legendary') legSum += 1;
-    }
-
-    const cellMap = new Map<string, EquipmentItem>();
-    const placedIds = new Set<string>();
-
-    for (const cell of MAPLE_EQUIP_SLOTS) {
-      if (!cell.slot) continue;
-      const list = bySlot.get(cell.slot);
-      const item = list?.[cell.slotIndex ?? 0];
-      if (item) {
-        cellMap.set(cell.key, item);
-        placedIds.add(item.id);
+      if (/\bGreed\s+Pendant\b/i.test(item.name)) hasGreed = true;
+      for (const l of item.potentialLines) {
+        if (l.statKind === 'dropPct') rawDropPct += l.value;
+        if (l.statKind === 'mesoPct') rawMesoPct += l.value;
       }
     }
 
-    const overflow = charState.equipped.filter((i) => !placedIds.has(i.id));
-
-    const rings = bySlot.get('ring') ?? [];
-    const bossStatRings = rings.filter(
-      (r) =>
-        r.gearRole !== 'drop' &&
-        r.gearRole !== 'mobbing' &&
-        !(
-          r.isSpecialSkillRing ??
-          classifyEquipmentCapabilities(r.name, r.slot, {
-            serverMode: charState.serverMode,
-          }).isSpecialSkillRing
-        ),
+    const bossLayout =
+      gridPreset === 'bossing' ? activeLayout : otherLayout;
+    const bossRings = bossLayout.visibleItems.filter((i) => i.slot === 'ring');
+    const bossStatRings = bossRings.filter(
+      (r) => !isItemOzRing(r, charState.serverMode),
     ).length;
-    const hasOzOrMobSwap = rings.some(
-      (r) =>
-        r.gearRole === 'mobbing' ||
-        (r.isSpecialSkillRing ??
-          classifyEquipmentCapabilities(r.name, r.slot, {
-            serverMode: charState.serverMode,
-          }).isSpecialSkillRing),
-    );
+    const hasOzRing = bossRings.some((r) => isItemOzRing(r, charState.serverMode));
+
+    let bossOnly = 0;
+    let dropOnly = 0;
+    let shared = 0;
+    for (const item of charState.equipped) {
+      const inBoss = isItemVisibleInPreset(item, 'bossing', charState.serverMode);
+      const inDrop = isItemVisibleInPreset(item, 'drop', charState.serverMode);
+      if (inBoss && inDrop) shared += 1;
+      else if (inBoss) bossOnly += 1;
+      else if (inDrop) dropOnly += 1;
+    }
 
     return {
-      cellItemMap: cellMap,
-      overflowItems: overflow,
+      cellItemMap: activeLayout.cellMap,
+      otherCellItemMap: otherLayout.cellMap,
+      overflowItems: activeLayout.overflow,
+      visibleItems: activeLayout.visibleItems,
       totalStars: starsSum,
       legendaryCount: legSum,
-      ringSummary: { bossStatRings, hasOzOrMobSwap, totalRings: rings.length },
+      ringSummary: { bossStatRings, hasOzRing },
+      dropSummary: {
+        dropPct: Math.min(200, rawDropPct),
+        mesoPct: Math.min(100, rawMesoPct),
+        hasGreed,
+      },
+      presetCounts: { bossOnly, dropOnly, shared },
     };
-  }, [charState.equipped, charState.serverMode]);
+  }, [charState.equipped, charState.serverMode, gridPreset]);
 
   const selectedItem = pendingSlot
     ? undefined
-    : (charState.equipped.find((e) => e.id === selectedId) ?? charState.equipped[0]);
+    : (visibleItems.find((e) => e.id === selectedId) ??
+        charState.equipped.find((e) => e.id === selectedId) ??
+        visibleItems[0]);
 
   const selectedCaps = selectedItem
     ? classifyEquipmentCapabilities(selectedItem.name, selectedItem.slot, {
@@ -521,11 +627,40 @@ export function GearGridView({
     });
   };
 
+  const handleSwitchPreset = (nextPreset: GridPresetView) => {
+    setGridPreset(nextPreset);
+    setPendingSlot(null);
+    if (selectedItem && !isItemVisibleInPreset(selectedItem, nextPreset, charState.serverMode)) {
+      const nextVisible = charState.equipped.find((item) =>
+        isItemVisibleInPreset(item, nextPreset, charState.serverMode),
+      );
+      setSelectedId(nextVisible?.id ?? '');
+    }
+  };
+
   const handleCreateItemInSlot = (
     slot: EquipSlot,
     label: string,
     chosen?: EquipmentCatalogItem,
   ) => {
+    const otherItemInSlot = pendingSlot
+      ? otherCellItemMap.get(pendingSlot.key)
+      : undefined;
+
+    let smartRole: EquipmentRole = 'damage';
+    if (chosen?.defaultRole === 'drop') {
+      smartRole = 'drop';
+    } else if (chosen?.isSpecialSkillRing) {
+      smartRole = 'bossing';
+    } else if (gridPreset === 'bossing' && otherItemInSlot) {
+      smartRole = 'bossing';
+    } else if (gridPreset === 'drop' && otherItemInSlot) {
+      smartRole =
+        pendingSlot?.slot === 'ring' && pendingSlot.slotIndex === 3
+          ? 'mobbing'
+          : 'drop';
+    }
+
     const baseCreated: EquipmentItem = {
       id: `item-${slot}-${Date.now()}`,
       name: `New ${label}`,
@@ -542,12 +677,14 @@ export function GearGridView({
       potentialTier: 'legendary',
       potentialLines: [],
       ownedSpares: chosen?.isLibae ? 2 : 0,
+      gearRole: smartRole,
     };
 
     const created: EquipmentItem = chosen
       ? {
           ...baseCreated,
           ...buildPatchFromCatalog(chosen, profile, baseCreated),
+          gearRole: smartRole,
           ownedSpares: chosen.isLibae ? 2 : 0,
         }
       : baseCreated;
@@ -558,6 +695,9 @@ export function GearGridView({
     });
     setPendingSlot(null);
     setSelectedId(created.id);
+    if (!isItemVisibleInPreset(created, gridPreset, charState.serverMode)) {
+      setGridPreset(smartRole === 'drop' || smartRole === 'mobbing' ? 'drop' : 'bossing');
+    }
   };
 
   const handlePickPresetForPendingSlot = (catalogId: string) => {
@@ -648,10 +788,30 @@ export function GearGridView({
             <div>
               <h2 className="panel-title">Equipment Inventory</h2>
               <div className="panel-subtitle">
-                In-game MapleStory layout · Click any slot to pick a preset item, edit stars, exact flames &amp; potential
+                Shared gear appears in both presets · Swap accessories show per preset ({presetCounts.shared} shared · {presetCounts.bossOnly} boss-only · {presetCounts.dropOnly} drop/farm)
               </div>
             </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+              <div className="segmented" role="tablist" aria-label="Equipment Preset View">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={gridPreset === 'bossing'}
+                  className={`seg-btn ${gridPreset === 'bossing' ? 'active' : ''}`}
+                  onClick={() => handleSwitchPreset('bossing')}
+                >
+                  1 · Bossing
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={gridPreset === 'drop'}
+                  className={`seg-btn ${gridPreset === 'drop' ? 'active' : ''}`}
+                  onClick={() => handleSwitchPreset('drop')}
+                >
+                  2 · Drop / Farm
+                </button>
+              </div>
               <button
                 type="button"
                 className="btn btn-sm"
@@ -714,9 +874,14 @@ export function GearGridView({
             {/* Center Character Showcase Panel (Cols 3-5, Rows 1-4) */}
             <div className="ms-equip-center-panel">
               <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'center' }}>
-                <span className={`badge ${charState.serverMode === 'quanah' ? 'badge-gold' : 'badge-emerald'}`}>
-                  {charState.serverMode === 'quanah' ? 'QUANAH WORLD' : 'HEROIC WORLD'}
-                </span>
+                <div style={{ display: 'flex', gap: 5, flexWrap: 'wrap', justifyContent: 'center' }}>
+                  <span className={`badge ${charState.serverMode === 'quanah' ? 'badge-gold' : 'badge-emerald'}`}>
+                    {charState.serverMode === 'quanah' ? 'QUANAH' : 'HEROIC'}
+                  </span>
+                  <span className={`badge ${gridPreset === 'bossing' ? 'badge-gold' : 'badge-emerald'}`}>
+                    {gridPreset === 'bossing' ? 'PRESET 1 · BOSSING' : 'PRESET 2 · DROP / FARM'}
+                  </span>
+                </div>
                 <div style={{ fontSize: 15, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
                   {charState.name}
                 </div>
@@ -737,12 +902,30 @@ export function GearGridView({
                   gap: 6,
                 }}
               >
-                <div style={{ fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.07em', color: '#93c5fd' }}>
-                  Combat Power
-                </div>
-                <div className="mono" style={{ fontSize: 18, fontWeight: 700, color: '#f8fafc' }}>
-                  {displayedCp > 0 ? displayedCp.toLocaleString() : '—'}
-                </div>
+                {gridPreset === 'bossing' ? (
+                  <>
+                    <div style={{ fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.07em', color: '#93c5fd' }}>
+                      Combat Power
+                    </div>
+                    <div className="mono" style={{ fontSize: 18, fontWeight: 700, color: '#f8fafc' }}>
+                      {displayedCp > 0 ? displayedCp.toLocaleString() : '—'}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div style={{ fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.07em', color: '#86efac' }}>
+                      Equip Drop / Meso Lines
+                    </div>
+                    <div className="mono" style={{ fontSize: 15, fontWeight: 700, color: '#f8fafc' }}>
+                      {dropSummary.dropPct}% Drop · {dropSummary.mesoPct}% Meso
+                    </div>
+                    {dropSummary.hasGreed && (
+                      <div style={{ fontSize: 10, color: '#fde047' }}>
+                        +20% Equip Drop (Greed Pendant)
+                      </div>
+                    )}
+                  </>
+                )}
                 <div
                   style={{
                     display: 'grid',
@@ -761,14 +944,14 @@ export function GearGridView({
                   <div>
                     <div style={{ color: 'var(--ink-muted)', fontSize: 9.5 }}>LEGENDARY</div>
                     <div className="mono" style={{ color: '#4ade80', fontWeight: 700 }}>
-                      {legendaryCount}/{charState.equipped.length}
+                      {legendaryCount}/{visibleItems.length}
                     </div>
                   </div>
                   <div>
                     <div style={{ color: 'var(--ink-muted)', fontSize: 9.5 }}>BOSS RINGS</div>
                     <div className="mono" style={{ color: '#7dd3fc', fontWeight: 700 }}>
                       {ringSummary.bossStatRings}
-                      {ringSummary.hasOzOrMobSwap ? '+Oz' : ''}
+                      {ringSummary.hasOzRing ? '+Oz' : ''}
                     </div>
                   </div>
                 </div>
@@ -791,11 +974,31 @@ export function GearGridView({
               </div>
             </div>
 
-            {/* Bottom Center Note: Ring 4 / Oz Ring Bossing vs Mobbing */}
+            {/* Bottom Center MapleStory-Style Preset Switcher */}
             <div className="ms-equip-bottom-note">
-              <strong style={{ color: '#7dd3fc' }}>Bossing = 3 Stat Rings + Oz Ring · Mobbing = 4 Stat Rings</strong>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
+                <span style={{ fontWeight: 700, letterSpacing: '0.06em', color: 'var(--ink-muted)' }}>
+                  PRESETS
+                </span>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${gridPreset === 'bossing' ? 'btn-primary' : ''}`}
+                  onClick={() => handleSwitchPreset('bossing')}
+                >
+                  1 · Bossing
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${gridPreset === 'drop' ? 'btn-primary' : ''}`}
+                  onClick={() => handleSwitchPreset('drop')}
+                >
+                  2 · Drop / Farm
+                </button>
+              </div>
               <span>
-                Set Ring 4 to Ring of Restraint / Continuous, or Role: Mobbing 4th Ring (Oz Swap).
+                {gridPreset === 'bossing'
+                  ? 'Showing Shared + Bossing-Only gear (Drop-only slots open for Bossing swaps).'
+                  : 'Showing Shared + Drop/Farm gear (Bossing-only slots open for Drop/4th Ring swaps).'}
               </span>
             </div>
 
@@ -814,6 +1017,8 @@ export function GearGridView({
               const item = cellItemMap.get(cell.key);
               if (!item) {
                 const isPendingSel = pendingSlot?.key === cell.key;
+                const otherSwapItem = otherCellItemMap.get(cell.key);
+                const otherLabel = gridPreset === 'bossing' ? 'Drop' : 'Boss';
                 return (
                   <button
                     key={cell.key}
@@ -829,12 +1034,34 @@ export function GearGridView({
                         label: cell.label,
                       });
                     }}
-                    title={`Click to choose ${cell.label}`}
+                    title={
+                      otherSwapItem
+                        ? `${otherLabel} preset uses ${otherSwapItem.name} — click to add ${gridPreset === 'bossing' ? 'Bossing' : 'Drop/Farm'} ${cell.label}`
+                        : `Click to choose ${cell.label}`
+                    }
                   >
                     <span className="ms-tile-slot">{cell.label}</span>
-                    <span style={{ fontSize: 10 }}>
-                      {isPendingSel ? 'Picking…' : '+ Add'}
+                    <span style={{ fontSize: 10, color: otherSwapItem ? '#7dd3fc' : undefined }}>
+                      {isPendingSel
+                        ? 'Picking…'
+                        : otherSwapItem
+                          ? `+ Add ${gridPreset === 'bossing' ? 'Boss' : 'Drop'}`
+                          : '+ Add'}
                     </span>
+                    {otherSwapItem && (
+                      <span
+                        style={{
+                          fontSize: 8.5,
+                          color: 'var(--ink-muted)',
+                          maxWidth: '100%',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {otherLabel}: {otherSwapItem.name}
+                      </span>
+                    )}
                   </button>
                 );
               }
@@ -854,7 +1081,7 @@ export function GearGridView({
                 serverMode: charState.serverMode,
               });
               const iconUrl = resolveItemIconUrl(item);
-              const isOzRing = item.isSpecialSkillRing ?? caps.isSpecialSkillRing;
+              const isOzRing = isItemOzRing(item, charState.serverMode);
 
               return (
                 <button
@@ -902,6 +1129,9 @@ export function GearGridView({
                     {item.isHologram && <span className="ms-pill-tag">HOLO</span>}
                     {item.isMapaeBadge && <span className="ms-pill-tag">MAPAE</span>}
                     {isOzRing && <span className="ms-pill-oz">OZ</span>}
+                    {!isOzRing && item.gearRole === 'bossing' && (
+                      <span className="ms-pill-boss">BOSS</span>
+                    )}
                     {item.gearRole === 'mobbing' && (
                       <span className="ms-pill-oz">MOB 4TH</span>
                     )}
@@ -1252,8 +1482,8 @@ export function GearGridView({
                       />
                     </div>
                   )}
-                  <div className="field" style={{ flex: 1, minWidth: 130 }}>
-                    <label htmlFor="edit-role">Role</label>
+                  <div className="field" style={{ flex: 1, minWidth: 150 }}>
+                    <label htmlFor="edit-role">Preset / Role</label>
                     <select
                       id="edit-role"
                       className="select"
@@ -1262,9 +1492,10 @@ export function GearGridView({
                         updateItem({ gearRole: e.target.value as EquipmentRole })
                       }
                     >
-                      <option value="damage">Bossing &amp; Mobbing</option>
-                      <option value="mobbing">Mobbing 4th Ring (Oz Swap in Boss)</option>
-                      <option value="drop">Drop / Farm</option>
+                      <option value="damage">Shared (Both Presets)</option>
+                      <option value="bossing">Bossing Only (Preset 1)</option>
+                      <option value="mobbing">Mobbing 4th Ring (Preset 2 · Oz Swap)</option>
+                      <option value="drop">Drop / Farm Only (Preset 2)</option>
                     </select>
                   </div>
                 </div>

@@ -769,6 +769,15 @@
   color: #7dd3fc;
 }
 
+.ms-pill-boss {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(250, 204, 21, 0.16);
+  color: #fde047;
+}
+
 /* ===== Authentic MapleStory Tooltip Preview ===== */
 .ms-tooltip {
   background: rgba(14, 17, 24, 0.96);

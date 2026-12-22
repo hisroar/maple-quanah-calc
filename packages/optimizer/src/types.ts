@@ -19,7 +19,7 @@ import type {
 
 export type ServerMode = 'quanah' | 'heroic';
 
-export type EquipmentRole = 'damage' | 'mobbing' | 'drop';
+export type EquipmentRole = 'damage' | 'bossing' | 'mobbing' | 'drop';
 
 export type SpareCategory =
   | 'libae'

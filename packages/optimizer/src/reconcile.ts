@@ -214,7 +214,7 @@ export function buildCharacterSnapshotParts(state: CharacterState): SnapshotBuil
   const finalDamageSources: number[] = [...(state.baseFinalDamageSources ?? [])];
 
   for (const item of state.equipped) {
-    if (item.gearRole === 'drop') continue;
+    if (item.gearRole === 'drop' || item.gearRole === 'mobbing') continue;
     addIntoStatMap(scaledStat, item.baseStat);
     addIntoStatMap(scaledStat, item.sfStat);
     addIntoStatMap(scaledStat, item.flameStat);
