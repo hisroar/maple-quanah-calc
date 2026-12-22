@@ -87,6 +87,8 @@ export interface EquipmentItem {
   readonly canStarForce?: boolean;
   readonly canPotential?: boolean;
   readonly canFlame?: boolean;
+  /** Keep current Potential lines (e.g., Drop/Meso hybrid) while still optimizing Star Force & Flames. */
+  readonly lockPotential?: boolean;
   readonly isSpecialSkillRing?: boolean;
   readonly sfPreset?: StarForcePresetId;
   readonly sfCustomModes?: Readonly<Record<number, EnhancementMode>>;

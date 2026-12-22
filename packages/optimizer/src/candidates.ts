@@ -935,6 +935,7 @@ export function enumerateUpgradeCandidates(
     // 2. Potential Candidates
     if (
       (item.canPotential ?? caps.canPotential) &&
+      !item.lockPotential &&
       item.potentialTier !== 'none' &&
       !isMapae
     ) {

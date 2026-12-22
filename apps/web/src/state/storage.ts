@@ -92,6 +92,7 @@ function sanitizeCharacter(raw: CharacterState): CharacterState {
         canStarForce: item.canStarForce,
         canPotential: item.canPotential,
         canFlame: item.canFlame,
+        lockPotential: item.lockPotential,
         isSpecialSkillRing: item.isSpecialSkillRing,
         sfPreset: item.sfPreset,
         sfCustomModes: item.sfCustomModes,

@@ -906,6 +906,7 @@ export function GearGridView({
                       <span className="ms-pill-oz">MOB 4TH</span>
                     )}
                     {item.gearRole === 'drop' && <span className="ms-pill-tag">DROP</span>}
+                    {item.lockPotential && <span className="ms-pill-oz">LOCK POT</span>}
                     {caps.canFlame && flameScore > 0 && (
                       <span className="ms-pill-flame">F:{Math.round(flameScore)}</span>
                     )}
@@ -1451,26 +1452,43 @@ export function GearGridView({
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
+                        flexWrap: 'wrap',
                         gap: 8,
                       }}
                     >
                       <h4 style={{ fontSize: 12.5, color: '#4ade80' }}>Potential Lines</h4>
-                      <select
-                        id="edit-pot-tier"
-                        className="select"
-                        value={selectedItem.potentialTier}
-                        onChange={(e) =>
-                          updateItem({
-                            potentialTier: e.target.value as PotentialTier | 'none',
-                          })
-                        }
-                      >
-                        <option value="none">None</option>
-                        <option value="rare">Rare</option>
-                        <option value="epic">Epic</option>
-                        <option value="unique">Unique</option>
-                        <option value="legendary">Legendary</option>
-                      </select>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                        <label
+                          className="checkbox-label"
+                          style={{ padding: '2px 7px' }}
+                          title="Keep existing Potential lines (e.g., Drop/Meso hybrid) while still ranking Star Force & Flames"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={Boolean(selectedItem.lockPotential)}
+                            onChange={(e) =>
+                              updateItem({ lockPotential: e.target.checked })
+                            }
+                          />
+                          Lock Potential (Keep Drop/Meso)
+                        </label>
+                        <select
+                          id="edit-pot-tier"
+                          className="select"
+                          value={selectedItem.potentialTier}
+                          onChange={(e) =>
+                            updateItem({
+                              potentialTier: e.target.value as PotentialTier | 'none',
+                            })
+                          }
+                        >
+                          <option value="none">None</option>
+                          <option value="rare">Rare</option>
+                          <option value="epic">Epic</option>
+                          <option value="unique">Unique</option>
+                          <option value="legendary">Legendary</option>
+                        </select>
+                      </div>
                     </div>
 
                     {selectedItem.potentialTier !== 'none' && (

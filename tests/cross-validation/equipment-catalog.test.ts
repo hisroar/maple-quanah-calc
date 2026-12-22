@@ -136,3 +136,62 @@ test('Mobbing 4th ring (Oz Ring swap) is skipped in Bossing mode and included in
     'Mobbing 4th ring should generate upgrade candidates in Mobbing mode',
   );
 });
+
+test('lockPotential keeps Drop/Meso potential lines untouched while still optimizing Star Force & Flames', () => {
+  const hybridEarring = {
+    id: 'test-hybrid-estella',
+    name: 'Estella Earrings',
+    slot: 'earring' as const,
+    itemLevel: 160,
+    stars: 17,
+    maxStars: 22,
+    baseStat: { STR: 7, DEX: 7, INT: 7, LUK: 7 },
+    sfStat: { STR: 66, DEX: 66, INT: 66, LUK: 66 },
+    flameStat: {},
+    flameAllStatPct: 5,
+    baseAttack: 2,
+    sfAttack: 21,
+    flameAttack: 0,
+    isFlameAdvantaged: true,
+    potentialTier: 'legendary' as const,
+    potentialLines: [
+      { statKind: 'dropPct' as const, value: 20, label: 'Item Drop Rate +20%' },
+      { statKind: 'mesoPct' as const, value: 20, label: 'Mesos Obtained +20%' },
+      { statKind: 'hpPct' as const, value: 13, label: 'Max HP +13%' },
+    ],
+    ownedSpares: 2,
+    lockPotential: true,
+    spareCategory: 'dawn' as const,
+  };
+
+  const report = enumerateUpgradeCandidates(
+    {
+      ...EREL_QUANAH_PRESET,
+      equipped: [...EREL_QUANAH_PRESET.equipped, hybridEarring],
+    },
+    {
+      serverMode: 'quanah',
+      optimizationMode: 'in_quanah',
+      combatContext: { isBoss: true, enemyPdrPct: 300 },
+      farmRates: DEFAULT_QUANAH_FARM_RATES,
+      mcTrials: 100,
+    },
+  );
+
+  const earringCands = report.candidates.filter((c) => c.itemId === hybridEarring.id);
+  assert.equal(
+    earringCands.some((c) => c.system === 'potential'),
+    false,
+    'Locked potential item must not receive Potential reroll candidates',
+  );
+  assert.equal(
+    earringCands.some((c) => c.system === 'starforce'),
+    true,
+    'Locked potential item should still receive Star Force candidates',
+  );
+  assert.equal(
+    earringCands.some((c) => c.system === 'flame'),
+    true,
+    'Locked potential item should still receive Flame candidates',
+  );
+});
