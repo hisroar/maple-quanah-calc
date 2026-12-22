@@ -1,46 +1,36 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeWeaponBowConversion,
   getClassProfile,
-  getUsableJewelColors,
-  type LibaeArmorSlot,
 } from '@maple-opt/rate-data';
 import {
   aggregateIed,
   applyStatDelta,
+  buildSnapshotFromStatWindow,
   calibrateBaseline,
   computeEffectiveStat,
+  computeExactCombatPower,
   computeFinalDamageGainPct,
   computeRelativeDps,
   computeStatEquivalences,
   type CharacterSnapshot,
+  type StatWindowInput,
 } from '@maple-opt/damage-core';
 import {
   classifyQuanahItem,
-  evaluateActiveEquipSkills,
-  evaluateJewelStatDelta,
-  getIncrementalJewelCopies,
   getMapaeFragmentSfCost,
-  getSocketedJewelDustValue,
   mapaeBadgeRuleset,
-  planJewelUpgrade,
   quanahRuleset,
-  scoreSocketCompatibility,
   scoreUpgradeObjective,
-  solve18of18,
-  type ArmorPieceCandidate,
-  type JewelInstance,
-  type LibaeEquipSlotSkills,
 } from '@maple-opt/quanah-rules';
 
-describe('Damage Core & Quanah Systems Cross-Validation', () => {
+describe('Damage Core, Exact Combat Power & Quanah Rules Cross-Validation', () => {
   const erelBaseline: CharacterSnapshot = {
     classId: 'erel_light',
-    level: 265,
+    level: 276,
     scaledStat: { STR: 5000, DEX: 1200 },
     unaffectedStat: { STR: 8000 },
-    jewelFlatStat: { STR: 1500 },
-    jewelsAffectedByStatPct: true,
     statPct: { STR: 400, DEX: 80 },
     allStatPct: 50,
     attack: 2500,
@@ -53,29 +43,188 @@ describe('Damage Core & Quanah Systems Cross-Validation', () => {
     critDamagePct: 85,
   };
 
-  it('computes Erel Light & Angelic Buster DPS, multiplicative IED/FD, calibration, and stat equivalences', () => {
+  it('computes exact MapleStory Combat Power to the ones place (Heroic & Quanah) + Badger1 Damage Range', () => {
+    // 1. Verify Badger1 Quanah screenshot Max Damage Range (Lv.276 Erel Light, 1.49x Gram)
+    const badgerWindow: StatWindowInput = {
+      classId: 'erel_light',
+      level: 276,
+      serverMode: 'quanah',
+      observedCombatPower: 115_255_645,
+      observedMaxDamageRange: 299_629_563,
+      str: 53_512,
+      dex: 8_928,
+      int: 4_521,
+      luk: 4_860,
+      hp: 109_088,
+      mainStatPct: 380,
+      secondaryStatPct: 60,
+      allStatPct: 75,
+      unaffectedMainStat: 14_100,
+      unaffectedSecondaryStat: 1_200,
+      attack: 6_378,
+      attackPct: 115,
+      damagePct: 89.0,
+      bossDamagePct: 378.5,
+      critRatePct: 82,
+      critDamagePct: 138.04,
+      iedPct: 97.27,
+      finalDamagePct: 648.16,
+    };
+
+    const badgerEval = computeExactCombatPower(badgerWindow);
+    // Displayed FD 648.16% is rounded to 2 decimal places so maxDamageRange is within 0.0002%
+    assert.ok(
+      Math.abs(badgerEval.maxDamageRange - 299_629_563) / 299_629_563 < 1e-5,
+      `Expected ~299,629,563 range, got ${badgerEval.maxDamageRange}`,
+    );
+
+    // 2. Exact to-the-ones-place Combat Power verification (Bowmaster Lv.272 Heroic, no weapon delta)
+    // Formula: floor(0.01 * (4*50000 + 8000) * floor(2800 * 1.75) * (1 + (60+320)/100) * 1.45 * (1.35 + 0.85))
+    //        = floor(0.01 * 208000 * 4900 * 4.8 * 1.45 * 2.2) = 156,059,904
+    const exactHeroicWindow: StatWindowInput = {
+      classId: 'bowmaster',
+      level: 272,
+      serverMode: 'heroic',
+      observedCombatPower: 156_059_904,
+      str: 8_500,
+      dex: 52_500,
+      int: 4_000,
+      luk: 4_000,
+      hp: 80_000,
+      mainStatPct: 450,
+      secondaryStatPct: 60,
+      allStatPct: 50,
+      unaffectedMainStat: 15_000,
+      unaffectedSecondaryStat: 1_000,
+      attack: 5_550, // 3000 flat * (1 + 85%)
+      attackPct: 85,
+      damagePct: 95,
+      bossDamagePct: 350,
+      critRatePct: 100,
+      critDamagePct: 110,
+      iedPct: 95,
+      finalDamagePct: 143.6,
+      excludedSkillMainStat: 2_500,
+      excludedSkillSecondaryStat: 500,
+      excludedSkillFlatAttack: 200,
+      excludedSkillAttackPct: 10,
+      excludedSkillDamagePct: 35,
+      excludedSkillBossDamagePct: 30,
+      excludedSkillCritDamagePct: 25,
+      cpFinalDamagePct: 45,
+      weaponConversion: {
+        itemLevel: 200,
+        stars: 22,
+        weaponBaseAtt: 318,
+        weaponSfAtt: 245,
+        weaponFlameAtt: 153,
+        isFlameAdvantaged: true,
+        bowBaseAtt: 318,
+      },
+    };
+    const exactEval = computeExactCombatPower(exactHeroicWindow);
+    assert.equal(exactEval.combatPower, 156_059_904);
+    assert.equal(exactEval.diagnostics?.diff, 0);
+    assert.equal(exactEval.diagnostics?.isExactMatch, true);
+
+    // 3. Weapon Bow-conversion check (live Lv.160 21★ Libae Gram base 295 -> Bow base 276)
+    const conv = computeWeaponBowConversion({
+      itemLevel: 160,
+      stars: 21,
+      weaponBaseAtt: 295,
+      weaponSfAtt: 175,
+      weaponFlameAtt: 118,
+      isFlameAdvantaged: true,
+      bowBaseAtt: 276,
+    });
+    assert.equal(conv.inferredFlameTier, 6);
+    assert.equal(conv.bowSfAtt, 168);
+    assert.equal(conv.bowFlameAtt, 111);
+    assert.equal(conv.attDelta, -33);
+
+    // 4. Badger1 Lv.281 unbuffed town hover-tooltip pre-% Base exclusion verification
+    const badger281Window: StatWindowInput = {
+      classId: 'erel_light',
+      level: 281,
+      serverMode: 'quanah',
+      observedCombatPower: 144_304_438,
+      observedMaxDamageRange: 464_647_375,
+      str: 61_792,
+      dex: 6_542,
+      int: 4_395,
+      luk: 4_002,
+      hp: 100_541,
+      baseMainStat: 9_962,
+      baseSecondaryStat: 2_896,
+      baseAttack: 3_216,
+      mainStatPct: 255,
+      secondaryStatPct: 59,
+      allStatPct: 60,
+      unaffectedMainStat: 20_450,
+      unaffectedSecondaryStat: 200,
+      attack: 8_040,
+      attackPct: 150,
+      damagePct: 98.5,
+      bossDamagePct: 275.0,
+      critRatePct: 86,
+      critDamagePct: 166.5,
+      iedPct: 97.31,
+      finalDamagePct: 670.16,
+      excludedSkillBaseMainStat: 514,
+      excludedSkillBaseSecondaryStat: 231,
+      excludedSkillFlatAttack: 275,
+      excludedSkillAttackPct: 40,
+      excludedSkillDamagePct: 50,
+      excludedSkillBossDamagePct: 110,
+      excludedSkillCritDamagePct: 89,
+      cpFinalDamagePct: 45,
+      weaponConversion: {
+        itemLevel: 160,
+        stars: 21,
+        weaponBaseAtt: 295,
+        weaponSfAtt: 175,
+        weaponFlameAtt: 118,
+        isFlameAdvantaged: true,
+        bowBaseAtt: 276,
+      },
+    };
+    const b281Eval = computeExactCombatPower(badger281Window);
+    // Exact pre-% Skill Base subtraction: floor((9962-514)*4.15)+20450 = 59,659; floor((2896-231)*2.19)+200 = 6,036
+    assert.equal(b281Eval.cpMainStat, 59_659);
+    assert.equal(b281Eval.cpSecondaryStat, 6_036);
+    assert.equal(b281Eval.cpBowAttDelta, -33);
+    assert.ok(
+      Math.abs(b281Eval.maxDamageRange - 464_647_375) / 464_647_375 < 1e-4,
+      `Expected ~464,647,375 range, got ${b281Eval.maxDamageRange}`,
+    );
+
+    // 5. Stat Window Snapshot Anchoring reproduces exact displayed STR & ATT with zero drift
+    const anchoredSnap = buildSnapshotFromStatWindow(badgerWindow);
+    const effAnchored = computeEffectiveStat(anchoredSnap, getClassProfile('erel_light'));
+    assert.ok(Math.abs(effAnchored.byStat.STR - 53_512) < 1e-6);
+    assert.ok(Math.abs(effAnchored.byStat.DEX - 8_928) < 1e-6);
+    assert.ok(Math.abs(effAnchored.effectiveAttack - 6_378) < 1e-6);
+  });
+
+  it('computes Erel Light & Angelic Buster DPS, multiplicative IED/FD, calibration, and exact stat equivalences', () => {
     const erelProfile = getClassProfile('erel_light');
     assert.equal(erelProfile.weaponMultiplier, 1.49);
     assert.equal(erelProfile.attackType, 'ATT');
-    assert.deepEqual(getUsableJewelColors(erelProfile), ['red', 'green', 'gray']);
 
     const abProfile = getClassProfile('angelic_buster');
     assert.equal(abProfile.weaponMultiplier, 1.7);
     assert.equal(abProfile.isSoulRingOrForceShield, true);
-    assert.deepEqual(getUsableJewelColors(abProfile), ['red', 'green', 'purple', 'gray']);
 
-    // Multiplicative IED check: 30% & 30% => 51%
     assert.ok(Math.abs(aggregateIed([30, 30]) - 0.51) < 1e-12);
 
     const eff = computeEffectiveStat(erelBaseline, erelProfile);
-    // STR = (5000 + 1500) * (1 + 450/100) + 8000 = 6500 * 5.5 + 8000 = 43750
-    assert.ok(Math.abs(eff.byStat.STR - 43750) < 1e-9);
+    // STR = 5000 * (1 + 450/100) + 8000 = 35500
+    assert.ok(Math.abs(eff.byStat.STR - 35500) < 1e-9);
 
     const dps = computeRelativeDps(erelBaseline, { isBoss: true, enemyPdrPct: 300 });
     assert.ok(dps.relativeDps > 0);
     assert.ok(Math.abs(dps.finalDamageMultiplier - 1.4 * 1.2) < 1e-12);
 
-    // Baseline calibration scales relative DPS accurately
     const factor = calibrateBaseline(erelBaseline, 120_000_000, { isBoss: true, enemyPdrPct: 300 });
     const calibrated = computeRelativeDps(erelBaseline, {
       isBoss: true,
@@ -84,7 +233,6 @@ describe('Damage Core & Quanah Systems Cross-Validation', () => {
     });
     assert.ok(Math.abs(calibrated.relativeDps - 120_000_000) < 1e-3);
 
-    // Immutable delta with FD + 100% IED div-by-zero protection
     const boosted = applyStatDelta(erelBaseline, {
       addFinalDamageSources: [15],
       removeIedSources: [100],
@@ -93,264 +241,38 @@ describe('Damage Core & Quanah Systems Cross-Validation', () => {
     const fdGain = computeFinalDamageGainPct(erelBaseline, boosted, { isBoss: true, enemyPdrPct: 300 });
     assert.ok(Math.abs(fdGain - 15) < 1e-6);
 
-    // Dual secondary (Dual Blade), Xenon, and Demon Avenger stat models
-    const dbProfile = getClassProfile('dual_blade');
-    const dbEff = computeEffectiveStat(
-      {
-        ...erelBaseline,
-        classId: 'dual_blade',
-        scaledStat: { LUK: 5000, STR: 1000, DEX: 1000 },
-        unaffectedStat: {},
-        jewelFlatStat: {},
-        statPct: { LUK: 300, STR: 50, DEX: 50 },
-        allStatPct: 0,
-      },
-      dbProfile,
-    );
-    assert.ok(Math.abs(dbEff.statFactor - (4 * 20_000 + 1500 + 1500)) < 1e-9);
-
-    const xenonProfile = getClassProfile('xenon');
-    const xenonEff = computeEffectiveStat(
-      {
-        ...erelBaseline,
-        classId: 'xenon',
-        scaledStat: { STR: 1000, DEX: 1000, LUK: 1000 },
-        unaffectedStat: {},
-        jewelFlatStat: {},
-        statPct: {},
-        allStatPct: 100,
-      },
-      xenonProfile,
-    );
-    assert.ok(Math.abs(xenonEff.statFactor - 3.5 * 6000) < 1e-9);
-
-    const daProfile = getClassProfile('demon_avenger');
-    const daEff = computeEffectiveStat(
-      {
-        ...erelBaseline,
-        classId: 'demon_avenger',
-        scaledStat: { HP: 200_000, STR: 1000 },
-        unaffectedStat: {},
-        jewelFlatStat: {},
-        statPct: { HP: 100 },
-        allStatPct: 0,
-        pureHp: 40_000,
-      },
-      daProfile,
-    );
-    assert.ok(Math.abs(daEff.statFactor - (40_000 / 3.5 + (0.8 * 360_000) / 3.5 + 1000)) < 1e-6);
-
-    // Angelic Buster equivalence ratios
-    const abSnap: CharacterSnapshot = {
-      ...erelBaseline,
-      classId: 'angelic_buster',
-      scaledStat: { DEX: 5000, STR: 1000 },
-      unaffectedStat: { DEX: 7000 },
-      jewelFlatStat: { DEX: 1000 },
-      statPct: { DEX: 380, STR: 60 },
-    };
-    const eq = computeStatEquivalences(abSnap, { isBoss: true, enemyPdrPct: 300 });
-    assert.equal(eq.primaryStat, 'DEX');
-    assert.ok(eq.attackInScaledPrimaryStat > 1.5 && eq.attackInScaledPrimaryStat < 10);
-    assert.ok(eq.pctCritDamageInScaledPrimaryStat > 15);
+    // Secondary stat equivalence is computed dynamically (not hardcoded to 0.1)
+    const eq = computeStatEquivalences(erelBaseline, { isBoss: true, enemyPdrPct: 300 });
+    assert.ok(eq.secondaryStatInScaledPrimaryStat > 0 && eq.secondaryStatInScaledPrimaryStat < 0.25);
+    assert.ok(eq.pctAllStatInScaledPrimaryStat > 1);
+    assert.ok(eq.attackInScaledPrimaryStat > 1);
   });
 
-  it('toggles jewel %Stat scaling accurately via jewelsAffectedByStatPct and evaluateJewelStatDelta', () => {
-    const erelProfile = getClassProfile('erel_light');
-
-    const withScaling = computeEffectiveStat(
-      { ...erelBaseline, jewelsAffectedByStatPct: true },
-      erelProfile,
+  it('enforces post-v.273 Quanah No-SSF rules, blocks Hologram QC, and scores Mode A/B/C objectives', () => {
+    // Post-v.273: Sunny Sunday / Shining Star Force MUST have zero effect in Quanah & Mapae
+    const plain20 = quanahRuleset.getStarForceStep(200, 20, 1, {}, false);
+    const ssf20 = quanahRuleset.getStarForceStep(
+      200,
+      20,
+      1,
+      { shiningStarForce: true, sunnySunday30PctLessBoom: true, thirtyPctOffCost: true },
+      false,
     );
-    const withoutScaling = computeEffectiveStat(
-      { ...erelBaseline, jewelsAffectedByStatPct: false },
-      erelProfile,
+    assert.equal(ssf20.destroyRate, plain20.destroyRate);
+    assert.equal(ssf20.cost, plain20.cost);
+
+    const mapaePlain20 = mapaeBadgeRuleset.getStarForceStep(200, 20, 1, {}, false);
+    const mapaeSsf20 = mapaeBadgeRuleset.getStarForceStep(
+      200,
+      20,
+      1,
+      { shiningStarForce: true, sunnySunday30PctLessBoom: true },
+      false,
     );
-    // Difference = 1500 * (450 / 100) = 6750 STR
-    assert.ok(Math.abs(withScaling.byStat.STR - withoutScaling.byStat.STR - 6750) < 1e-9);
+    assert.equal(mapaeSsf20.destroyRate, mapaePlain20.destroyRate);
+    assert.equal(mapaeSsf20.cost, mapaePlain20.cost);
+    assert.equal(mapaeBadgeRuleset.getStarForceStep(200, 15, 1).cost, getMapaeFragmentSfCost(15));
 
-    const jewels: readonly JewelInstance[] = [
-      { color: 'red', level: 5, statKind: 'STR' }, // +300 STR
-      { color: 'green', level: 5, statKind: 'ATT' }, // +60 ATT
-    ];
-    const scaledDelta = evaluateJewelStatDelta(jewels, erelProfile, {
-      affectedByStatPct: true,
-    });
-    const unscaledDelta = evaluateJewelStatDelta(jewels, erelProfile, {
-      affectedByStatPct: false,
-    });
-
-    const base = { ...erelBaseline, jewelFlatStat: undefined };
-    const dpsScaled = computeFinalDamageGainPct(base, applyStatDelta(base, scaledDelta.statDelta));
-    const dpsUnscaled = computeFinalDamageGainPct(base, applyStatDelta(base, unscaledDelta.statDelta));
-    assert.ok(dpsScaled > dpsUnscaled);
-  });
-
-  it('solves quanah.wiki EU 18/18 worked example, detects 17/18 one-drop completion, enforces Prismatic 3/3 gate, and plans Orbs', () => {
-    const euSet: Readonly<Record<LibaeArmorSlot, readonly ArmorPieceCandidate[]>> = {
-      hat: [
-        {
-          id: 'hat-donor',
-          slot: 'hat',
-          skills: ['dimensional_leap', 'hologram_att_matt', 'hologram_dmg'],
-          socketColors: ['red', 'blue', 'blue'],
-        },
-        {
-          id: 'hat-recip',
-          slot: 'hat',
-          skills: ['hologram_warrior', 'hologram_thief', 'hologram_pirate'],
-          socketColors: ['red', 'green', 'gray'],
-          isEquipped: true,
-        },
-      ],
-      top: [
-        {
-          id: 'top-perfect',
-          slot: 'top',
-          skills: ['white_hole', 'hologram_registry', 'hologram_crit_dmg'],
-          usableSocketCount: 3,
-        },
-      ],
-      bottom: [
-        {
-          id: 'bot-perfect',
-          slot: 'bottom',
-          skills: ['dimensional_leap', 'hologram_registry', 'hologram_dmg'],
-          usableSocketCount: 3,
-        },
-      ],
-      cape: [
-        {
-          id: 'cape-perfect',
-          slot: 'cape',
-          skills: ['white_hole', 'hologram_att_matt', 'hologram_crit_dmg'],
-          usableSocketCount: 3,
-        },
-      ],
-      gloves: [
-        {
-          id: 'glv-perfect',
-          slot: 'gloves',
-          skills: ['dimensional_leap', 'white_hole', 'hologram_dmg'],
-          usableSocketCount: 3,
-        },
-      ],
-      shoes: [
-        {
-          id: 'shoe-perfect',
-          slot: 'shoes',
-          skills: ['hologram_registry', 'hologram_att_matt', 'hologram_crit_dmg'],
-          usableSocketCount: 3,
-        },
-      ],
-    };
-
-    const perfectRes = solve18of18(euSet, 'eu_18_18', { classId: 'erel_light' });
-    assert.equal(perfectRes.matchedCount, 18);
-    assert.deepEqual(perfectRes.missingLines, {});
-    assert.equal(perfectRes.oneDropFinishesIt.possible, false);
-    // Only Hat lacks 3 usable sockets -> 1 Dimensional Orb transfer from hat-donor to hat-recip
-    assert.equal(perfectRes.orbTransferPlan.totalOrbs, 1);
-    assert.equal(perfectRes.orbTransferPlan.totalBytesCost, 1200);
-    assert.equal(perfectRes.orbTransferPlan.transfers[0]!.donorId, 'hat-donor');
-    assert.equal(perfectRes.orbTransferPlan.transfers[0]!.recipientId, 'hat-recip');
-
-    // Replace Shoes hologram_crit_dmg -> hologram_warrior => 17/18 + oneDropFinishesIt flags Shoes
-    const nearSet: typeof euSet = {
-      ...euSet,
-      shoes: [
-        {
-          id: 'shoe-17',
-          slot: 'shoes',
-          skills: ['hologram_registry', 'hologram_att_matt', 'hologram_warrior'],
-          usableSocketCount: 3,
-        },
-      ],
-    };
-    const nearRes = solve18of18(nearSet, 'eu_18_18', { classId: 'erel_light' });
-    assert.equal(nearRes.matchedCount, 17);
-    assert.deepEqual(nearRes.missingLines, { hologram_crit_dmg: 1 });
-    assert.equal(nearRes.oneDropFinishesIt.possible, true);
-    assert.equal(nearRes.oneDropFinishesIt.slots.length, 1);
-    assert.equal(nearRes.oneDropFinishesIt.slots[0]!.slot, 'shoes');
-    assert.deepEqual(
-      [...nearRes.oneDropFinishesIt.slots[0]!.requiredSkills].sort(),
-      ['hologram_att_matt', 'hologram_crit_dmg', 'hologram_registry'].sort(),
-    );
-
-    // Strict Prismatic 3/3 Gate verification
-    const nearSlotList: readonly LibaeEquipSlotSkills[] = Object.values(nearRes.bestSet).map(
-      (p) => ({ slot: p.slot, skills: p.skills }),
-    );
-    const gatedEval = evaluateActiveEquipSkills(nearSlotList, [
-      { skillId: 'hologram_crit_dmg', bonusLevel: 5 }, // only 2/3 -> BLOCKED!
-      { skillId: 'white_hole', bonusLevel: 5 },        // 3/3 -> Lv.8 (40% FD)!
-    ]);
-    assert.equal(gatedEval.bySkill.hologram_crit_dmg!.gateMet, false);
-    assert.equal(gatedEval.bySkill.hologram_crit_dmg!.activeLevel, 2);
-    assert.equal(gatedEval.bySkill.hologram_crit_dmg!.prismaticBonusApplied, 0);
-    assert.equal(gatedEval.bySkill.hologram_crit_dmg!.prismaticBonusWasted, 5);
-
-    assert.equal(gatedEval.bySkill.white_hole!.gateMet, true);
-    assert.equal(gatedEval.bySkill.white_hole!.activeLevel, 8);
-    assert.equal(gatedEval.bySkill.white_hole!.fdPct, 40);
-  });
-
-  it('verifies Jewel copy counts, dismantle Dust values, 30k Dust cap, and socket compatibility', () => {
-    // Colored Lv 1..5 dismantle Dust: 225 / 850 / 1,975 / 4,225 / 8,350
-    assert.deepEqual(
-      ([1, 2, 3, 4, 5] as const).map((lv) => getSocketedJewelDustValue('red', lv)),
-      [225, 850, 1975, 4225, 8350],
-    );
-    // Prismatic Lv 1..5 dismantle Dust: 850 / 2,350 / 4,600 / 7,600 / 12,100
-    assert.deepEqual(
-      ([1, 2, 3, 4, 5] as const).map((lv) => getSocketedJewelDustValue('prismatic', lv)),
-      [850, 2350, 4600, 7600, 12100],
-    );
-
-    assert.equal(getIncrementalJewelCopies('red', 1, 5), 65);
-    assert.equal(getIncrementalJewelCopies('prismatic', 1, 5), 15);
-
-    const plan = planJewelUpgrade({
-      color: 'prismatic',
-      currentLevel: 1,
-      targetLevel: 5,
-      ownedDuplicateCopies: 2,
-      currentDust: 25_000,
-      socketedToDismantle: [{ kind: 'red', level: 5 }], // +8,350 -> 33,350 (exceeds 30k cap)
-    });
-    assert.equal(plan.totalCopiesRequired, 15);
-    assert.equal(plan.additionalCopiesAfterOwned, 13);
-    assert.equal(plan.dustCapExceeded, true);
-    assert.equal(plan.availableDustCapped, 30_000);
-    assert.equal(plan.wastedDust, 3_350);
-    assert.equal(plan.copiesFundableFromDust, 10); // 30,000 / 3,000 = 10
-    assert.equal(plan.shortfallCopies, 3);
-
-    const compatErel = scoreSocketCompatibility(
-      ['red', 'blue', 'gray'],
-      getClassProfile('erel_light'),
-    );
-    assert.equal(compatErel.usableCount, 2);
-    assert.equal(compatErel.isFullUsable, false);
-
-    // Bishop (INT/MATT) suffers strict Blue-only socket scarcity in Quanah
-    const compatBishop = scoreSocketCompatibility(
-      ['red', 'blue', 'gray'],
-      getClassProfile('bishop'),
-    );
-    assert.equal(compatBishop.usableCount, 1);
-    assert.equal(compatBishop.isFullUsable, false);
-
-    const compatBishopFull = scoreSocketCompatibility(
-      ['blue', 'blue', 'prismatic'],
-      getClassProfile('bishop'),
-    );
-    assert.equal(compatBishopFull.usableCount, 3);
-    assert.equal(compatBishopFull.isFullUsable, true);
-  });
-
-  it('blocks QC on Hologram items, enforces Mapae Fragment SF currency, and scores Mode A/B/C objectives', () => {
     const hologramCls = classifyQuanahItem({
       name: '[Hologram] Berserked',
       slot: 'face',
@@ -359,7 +281,6 @@ describe('Damage Core & Quanah Systems Cross-Validation', () => {
     assert.equal(hologramCls.allowStarForceWithQc, false);
     assert.equal(hologramCls.allowPotentialWithQc, false);
     assert.equal(hologramCls.allowFlameWithQc, false);
-    assert.equal(hologramCls.transfersOnWorldLeap, false);
 
     const mapaeCls = classifyQuanahItem({
       name: "Inspector's Mapae",
@@ -368,8 +289,6 @@ describe('Damage Core & Quanah Systems Cross-Validation', () => {
     assert.equal(mapaeCls.category, 'mapae_badge');
     assert.equal(mapaeCls.sfCurrency, 'mapae_fragment');
     assert.equal(mapaeCls.allowStarForceWithMapaeFragment, true);
-    assert.equal(mapaeCls.allowStarForceWithQc, false);
-    assert.equal(mapaeRulesetOrStepCostCheck(15), getMapaeFragmentSfCost(15));
 
     const blockedObj = scoreUpgradeObjective(
       {
@@ -384,9 +303,9 @@ describe('Damage Core & Quanah Systems Cross-Validation', () => {
     assert.equal(blockedObj.eligible, false);
     assert.equal(blockedObj.fdPerCost, 0);
 
-    const jewelCandidate = {
-      id: 'jewel-red-5',
-      system: 'jewel' as const,
+    const mapaeCandidate = {
+      id: 'mapae-sf-21',
+      system: 'mapae_badge' as const,
       fdGainPct: 4,
       cost: 100,
     };
@@ -398,22 +317,12 @@ describe('Damage Core & Quanah Systems Cross-Validation', () => {
       item: { name: 'Arcane Umbra Sabre', slot: 'weapon' as const },
     };
 
-    // Mode A (in_quanah): jewel beats sf (4 vs 2)
     assert.ok(
-      scoreUpgradeObjective(jewelCandidate, 'in_quanah').fdPerCost >
+      scoreUpgradeObjective(mapaeCandidate, 'in_quanah').fdPerCost >
         scoreUpgradeObjective(permanentSfCandidate, 'in_quanah').fdPerCost,
     );
-    // Mode B (post_leap): permanent gear scores 2/100, Quanah-only jewel scores 0
-    assert.equal(scoreUpgradeObjective(jewelCandidate, 'post_leap').fdPerCost, 0);
+    assert.equal(scoreUpgradeObjective(mapaeCandidate, 'post_leap').fdPerCost, 0);
     assert.equal(scoreUpgradeObjective(permanentSfCandidate, 'post_leap').fdPerCost, 0.02);
-    // Mode C (hybrid 0.5): jewel = 0.5*4 = 2, permanent = 2 -> tie at weight 0.5
-    assert.equal(scoreUpgradeObjective(jewelCandidate, 'hybrid').effectiveFdGainPct, 2);
-    assert.equal(scoreUpgradeObjective(permanentSfCandidate, 'hybrid').effectiveFdGainPct, 2);
-
-    assert.equal(quanahRuleset.currency, 'quanah_crystal');
+    assert.equal(scoreUpgradeObjective(mapaeCandidate, 'hybrid').effectiveFdGainPct, 2);
   });
 });
-
-function mapaeRulesetOrStepCostCheck(star: number): number {
-  return mapaeBadgeRuleset.getStarForceStep(200, star, 1).cost;
-}

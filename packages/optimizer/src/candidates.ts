@@ -1,12 +1,7 @@
 import {
-  CUBE_CONFIGS,
-  QUANAH_ENHANCEMENT_COSTS,
-  QUANAH_EQUIP_SKILLS,
-  QUANAH_LIBAE_SKILL_SLOTS,
   classifyEquipmentCapabilities,
   getClassProfile,
   getMaxStarForLevel,
-  getPotentialLinePool,
   getStarForceStatDelta,
   resolveStarForcePresetModes,
   type CubeConfig,
@@ -14,12 +9,9 @@ import {
   type EnhancementMode,
   type EquipSlot,
   type FlameOptionDef,
-  type JewelColor,
-  type LibaeArmorSlot,
   type PotentialOption,
   type PotentialPoolOptions,
   type PotentialTier,
-  type QuanahEquipSkillId,
   type StarForcePresetId,
   type StatType,
 } from '@maple-opt/rate-data';
@@ -31,7 +23,6 @@ import {
   simulateStarForceMonteCarlo,
   solveStarForceMarkov,
   type EnhancementRuleset,
-  type PotentialOutcome,
 } from '@maple-opt/prob-core';
 import {
   applyStatDelta,
@@ -39,25 +30,17 @@ import {
   computeRelativeDps,
   type CombatContext,
   type StatDelta,
-  type StatEquivalences,
-  type StatMap,
 } from '@maple-opt/damage-core';
 import {
   classifyQuanahItem,
-  evaluateJewelStatDelta,
   mapaeBadgeRuleset,
-  planJewelUpgrade,
   quanahRuleset,
-  scoreSocketCompatibility,
   scoreUpgradeObjective,
-  solve18of18,
-  type ArmorPieceCandidate,
-  type JewelInstance,
-  type JewelLevel,
   type UpgradeSystemKind,
 } from '@maple-opt/quanah-rules';
 import { heroicRuleset } from '@maple-opt/heroic-rules';
 import {
+  applyStatDeltaToStatWindow,
   buildCharacterSnapshotParts,
   computeProxyCp,
   reconcileCharacterState,
@@ -70,10 +53,12 @@ import type {
   OptimizerConfig,
   PotentialLineEntry,
   ReconciledCharacter,
+  TrackSummary,
   UpgradeCandidate,
   UpgradeCurrency,
   UpgradeSortMetric,
   UpgradeSystem,
+  UpgradeTrackId,
 } from './types.ts';
 
 export interface PotentialBucketEntry {
@@ -103,7 +88,10 @@ export function getCachedPotentialBuckets(
     cubeConfig,
     poolOptions,
   );
-  const map = new Map<string, { prob: number; lines: readonly [PotentialOption, PotentialOption, PotentialOption] }>();
+  const map = new Map<
+    string,
+    { prob: number; lines: readonly [PotentialOption, PotentialOption, PotentialOption] }
+  >();
   for (const outcome of computed) {
     const ids = [
       outcome.lines[0].id,
@@ -126,15 +114,6 @@ export function getCachedPotentialBuckets(
   return buckets;
 }
 
-const LIBAE_SLOT_SET = new Set<string>([
-  'hat',
-  'top',
-  'bottom',
-  'shoes',
-  'gloves',
-  'cape',
-]);
-
 function currencyRatePerHour(
   currency: UpgradeCurrency,
   config: OptimizerConfig,
@@ -145,10 +124,6 @@ function currencyRatePerHour(
       return Math.max(1, fr.qcPerHour);
     case 'mapae_fragment':
       return Math.max(1, fr.mapaeFragmentsPerHour);
-    case 'dust':
-      return Math.max(1, fr.dustPerHour);
-    case 'bytes':
-      return Math.max(1, fr.bytesPerHour);
     case 'meso':
       return Math.max(1, fr.mesosPerHour);
   }
@@ -313,7 +288,7 @@ function getTransfersOnWorldLeap(
   system: UpgradeSystemKind,
 ): boolean {
   if (state.serverMode === 'heroic') return true;
-  if (system === 'jewel' || system === 'equip_skill' || system === 'mapae_badge' || system === 'hologram') {
+  if (system === 'mapae_badge' || system === 'hologram') {
     return false;
   }
   if (!item) return false;
@@ -336,6 +311,7 @@ function makeCandidateObject(params: {
   itemName: string;
   slot: EquipSlot | 'account';
   system: UpgradeSystem;
+  trackId: UpgradeTrackId;
   objectiveSystem: UpgradeSystemKind;
   title: string;
   detail: string;
@@ -412,7 +388,6 @@ function makeCandidateObject(params: {
     params.reconciled.cpBaseline > 0
       ? ((afterCp - params.reconciled.cpBaseline) / params.reconciled.cpBaseline) * 100
       : 0;
-  const isCpTrap = fdGainPct > 0.1 && cpDeltaPct < -0.001;
 
   const effectiveHoursForRate = farmingHours > 0 ? farmingHours : 0.01;
   const fdPerHour = effectiveFdGainPct > 0 ? effectiveFdGainPct / effectiveHoursForRate : 0;
@@ -435,13 +410,13 @@ function makeCandidateObject(params: {
     itemName: params.itemName,
     slot: params.slot,
     system: params.system,
+    trackId: params.trackId,
     title: params.title,
     detail: params.detail,
     fdGainPct,
     postLeapFdGainPct,
     effectiveFdGainPct,
     cpDeltaPct,
-    isCpTrap,
     currency,
     expectedCost,
     p50Cost: params.p50Cost,
@@ -467,6 +442,10 @@ function makeCandidateObject(params: {
   };
 }
 
+function getDefaultSortMetric(serverMode: 'quanah' | 'heroic'): UpgradeSortMetric {
+  return serverMode === 'quanah' ? 'fdPer1kQc' : 'fdPer1BMeso';
+}
+
 function getSortValue(c: UpgradeCandidate, sortBy: UpgradeSortMetric): number {
   switch (sortBy) {
     case 'fdPerHour':
@@ -484,6 +463,163 @@ function getSortValue(c: UpgradeCandidate, sortBy: UpgradeSortMetric): number {
   }
 }
 
+function getTrackEfficiencyValue(
+  c: UpgradeCandidate,
+  sortBy: UpgradeSortMetric,
+  serverMode: 'quanah' | 'heroic',
+): number {
+  if (sortBy === 'fdPerHour') return c.efficiency.fdPerHour;
+  if (c.trackId === 'mapae') {
+    return sortBy === 'fdPerMapaeFrag'
+      ? c.efficiency.fdPerMapaeFrag
+      : c.efficiency.fdPerHour;
+  }
+  return serverMode === 'quanah'
+    ? c.efficiency.fdPer1kQc
+    : c.efficiency.fdPer1BMeso;
+}
+
+function buildTrackSummaries(
+  candidates: readonly UpgradeCandidate[],
+  serverMode: 'quanah' | 'heroic',
+  sortBy: UpgradeSortMetric,
+): {
+  readonly trackSummaries: readonly TrackSummary[];
+  readonly bestTrack: TrackSummary | null;
+} {
+  const primaryCurrency: UpgradeCurrency =
+    serverMode === 'quanah' ? 'quanah_crystal' : 'meso';
+
+  const trackDefs: ReadonlyArray<{
+    readonly trackId: UpgradeTrackId;
+    readonly label: string;
+    readonly subtitle: string;
+    readonly currency: UpgradeCurrency;
+  }> =
+    serverMode === 'quanah'
+      ? [
+          {
+            trackId: 'starforce',
+            label: 'Star Force',
+            subtitle: 'QC · Base v.273 Rates (No SSF)',
+            currency: 'quanah_crystal',
+          },
+          {
+            trackId: 'potential',
+            label: 'Potential Cubes',
+            subtitle: '20 QC/roll · Bright Line Rates',
+            currency: 'quanah_crystal',
+          },
+          {
+            trackId: 'flame',
+            label: 'Bonus Stats (Flames)',
+            subtitle: '10 QC/roll · Eternal Flame Rates',
+            currency: 'quanah_crystal',
+          },
+          {
+            trackId: 'mapae',
+            label: "Inspector's Mapae",
+            subtitle: 'Mapae Fragments · No SSF',
+            currency: 'mapae_fragment',
+          },
+        ]
+      : [
+          {
+            trackId: 'starforce',
+            label: 'Star Force',
+            subtitle: 'Mesos · Heroic Rates & Events',
+            currency: 'meso',
+          },
+          {
+            trackId: 'potential',
+            label: 'Potential Cubes',
+            subtitle: 'Mesos · Bright / Glowing Cubes',
+            currency: 'meso',
+          },
+          {
+            trackId: 'flame',
+            label: 'Bonus Stats (Flames)',
+            subtitle: 'Mesos · Eternal / Powerful Flames',
+            currency: 'meso',
+          },
+        ];
+
+  const rawTracks: Array<{
+    readonly trackId: UpgradeTrackId;
+    readonly label: string;
+    readonly subtitle: string;
+    readonly currency: UpgradeCurrency;
+    readonly candidateCount: number;
+    readonly bestCandidate: UpgradeCandidate | null;
+    readonly topCandidates: readonly UpgradeCandidate[];
+    readonly primaryEfficiency: number;
+  }> = [];
+
+  for (const def of trackDefs) {
+    const list = candidates
+      .filter((c) => !c.blocked && c.effectiveFdGainPct > 0 && c.trackId === def.trackId)
+      .sort(
+        (a, b) =>
+          getTrackEfficiencyValue(b, sortBy, serverMode) -
+          getTrackEfficiencyValue(a, sortBy, serverMode),
+      );
+
+    // Only show Mapae track card when Inspector's Mapae actually has upgrades
+    if (def.trackId === 'mapae' && list.length === 0) {
+      continue;
+    }
+
+    const best = list[0] ?? null;
+    const eff = best ? getTrackEfficiencyValue(best, sortBy, serverMode) : 0;
+    rawTracks.push({
+      ...def,
+      candidateCount: list.length,
+      bestCandidate: best,
+      topCandidates: list.slice(0, 3),
+      primaryEfficiency: eff,
+    });
+  }
+
+  // Comparable primary-currency tracks (or all tracks if comparing by farming hour)
+  const comparable =
+    sortBy === 'fdPerHour'
+      ? rawTracks
+      : rawTracks.filter((t) => t.currency === primaryCurrency);
+
+  let bestEff = 0;
+  let bestTrackId: UpgradeTrackId | null = null;
+  for (const t of comparable) {
+    if (t.bestCandidate && t.primaryEfficiency > bestEff) {
+      bestEff = t.primaryEfficiency;
+      bestTrackId = t.trackId;
+    }
+  }
+
+  const summaries: TrackSummary[] = rawTracks.map((t) => {
+    const isComparable = sortBy === 'fdPerHour' || t.currency === primaryCurrency;
+    const relativeToBest =
+      isComparable && bestEff > 0 ? t.primaryEfficiency / bestEff : 0;
+    return {
+      ...t,
+      relativeToBest,
+      isBestOverall: t.trackId === bestTrackId && bestEff > 0,
+    };
+  });
+
+  // Sort primary-currency tracks best-first, with separate-currency tracks (Mapae) after
+  summaries.sort((a, b) => {
+    if (sortBy !== 'fdPerHour') {
+      const aPrimary = a.currency === primaryCurrency ? 1 : 0;
+      const bPrimary = b.currency === primaryCurrency ? 1 : 0;
+      if (aPrimary !== bPrimary) return bPrimary - aPrimary;
+    }
+    return b.primaryEfficiency - a.primaryEfficiency;
+  });
+
+  const bestTrack = summaries.find((t) => t.isBestOverall) ?? null;
+  return { trackSummaries: summaries, bestTrack };
+}
+
 export function enumerateUpgradeCandidates(
   state: CharacterState,
   config: OptimizerConfig,
@@ -493,7 +629,7 @@ export function enumerateUpgradeCandidates(
   const reconciled = reconcileCharacterState(state, config.combatContext);
   const evalCtx: CombatContext = {
     isBoss: true,
-    enemyPdrPct: 300,
+    enemyPdrPct: state.serverMode === 'heroic' ? 380 : 300,
     ...config.combatContext,
     calibrationFactor: reconciled.calibrationFactor,
     classProfile: profile,
@@ -506,8 +642,10 @@ export function enumerateUpgradeCandidates(
   const mcTrials = config.mcTrials ?? 600;
   const flameDistCache = new Map<string, ReturnType<typeof evaluateFlameDistribution>>();
 
+  // Post-v.273 Quanah: Sunny Sunday / SSF events are removed and never apply
+  const effectiveSfEvents = state.serverMode === 'quanah' ? {} : config.sfEvents;
+
   for (const item of state.equipped) {
-    // 0. Exclude Drop/Farm gear from Bossing FD & upgrade candidates
     if (item.gearRole === 'drop') {
       continue;
     }
@@ -521,7 +659,6 @@ export function enumerateUpgradeCandidates(
       serverMode: state.serverMode,
     });
 
-    // 1. Policy Screening: Special Skill Rings (Oz) & Quanah Hologram / Mapae
     if (item.isSpecialSkillRing ?? caps.isSpecialSkillRing) {
       blockedNotices.push({
         itemId: item.id,
@@ -565,7 +702,7 @@ export function enumerateUpgradeCandidates(
       }
     }
 
-    // 2. Star Force Candidates (strictly gated by curated capabilities + OCR flags)
+    // 1. Star Force Candidates
     const isMapae = Boolean(
       item.isMapaeBadge || (item.slot === 'badge' && /\bmapae\b/i.test(item.name)),
     );
@@ -633,7 +770,7 @@ export function enumerateUpgradeCandidates(
               targetStar,
               modesByStar: fixedModes,
               safeguard: false,
-              events: config.sfEvents,
+              events: effectiveSfEvents,
             });
             expectedCost = solvedFixed.expectedCost;
             expectedBooms = solvedFixed.expectedBooms;
@@ -661,7 +798,7 @@ export function enumerateUpgradeCandidates(
               currentStar: item.stars,
               targetStar,
               spareValue,
-              events: config.sfEvents,
+              events: effectiveSfEvents,
             });
             expectedCost = opt.expectedCost;
             expectedBooms = opt.expectedBooms;
@@ -683,7 +820,7 @@ export function enumerateUpgradeCandidates(
               targetStar,
               modesByStar: mcModesByStar,
               safeguard: mcSafeguard,
-              events: config.sfEvents,
+              events: effectiveSfEvents,
             },
             { trials: mcTrials, seed: 1000 + targetStar * 31 },
           );
@@ -693,7 +830,7 @@ export function enumerateUpgradeCandidates(
             item.stars,
             targetStar,
             item.slot,
-            item.baseWeaponAttack ?? 0,
+            item.baseWeaponAttack ?? item.baseAttack,
           );
           const statAdd: Partial<Record<StatType, number>> = {};
           for (const pStat of profile.primaryStats) {
@@ -706,8 +843,16 @@ export function enumerateUpgradeCandidates(
             statAdd.HP = sfDelta.hp;
           }
 
+          const upgradeDelta: StatDelta = {
+            scaledStat: statAdd,
+            attack: sfDelta.attack,
+          };
+
           const applySf = (s: CharacterState): CharacterState => ({
             ...s,
+            statWindow: s.statWindow
+              ? applyStatDeltaToStatWindow(s.statWindow, profile, upgradeDelta)
+              : undefined,
             equipped: s.equipped.map((eq) => {
               if (eq.id !== item.id) return eq;
               const nextSfStat: Record<string, number> = { ...eq.sfStat };
@@ -724,10 +869,7 @@ export function enumerateUpgradeCandidates(
           });
 
           const afterState = applySf(state);
-          const nextSnapshot = applyStatDelta(reconciled.snapshot, {
-            scaledStat: statAdd,
-            attack: sfDelta.attack,
-          });
+          const nextSnapshot = applyStatDelta(reconciled.snapshot, upgradeDelta);
           const fdGainPct = computeFinalDamageGainPct(
             reconciled.snapshot,
             nextSnapshot,
@@ -753,6 +895,7 @@ export function enumerateUpgradeCandidates(
                 itemName: item.name,
                 slot: item.slot,
                 system: 'starforce',
+                trackId: isMapae ? 'mapae' : 'starforce',
                 objectiveSystem: isMapae ? 'mapae_badge' : 'starforce',
                 title: `SF ${item.stars}★ → ${targetStar}★`,
                 detail: `+${sfDelta.stat} Stat, +${sfDelta.attack} ${profile.attackType}`,
@@ -778,7 +921,7 @@ export function enumerateUpgradeCandidates(
       }
     }
 
-    // 3. Potential Candidates
+    // 2. Potential Candidates
     if (
       (item.canPotential ?? caps.canPotential) &&
       item.potentialTier !== 'none' &&
@@ -796,15 +939,7 @@ export function enumerateUpgradeCandidates(
               : ['bright', 'glowing'];
 
       const targetTier: PotentialTier = 'legendary';
-      const tierUp =
-        item.potentialTier !== 'legendary'
-          ? computeTierUpCost(potRuleset, item.potentialTier, targetTier, {
-              cubeType: cubeChoices[0],
-              doubleMiracleTime: config.dmt,
-            })
-          : { expectedRolls: 0, expectedCost: 0 };
 
-      // Subtract current item's potential lines cleanly to build baseline without this item's pot
       let baseWithoutPot = reconciled.snapshot;
       for (const l of item.potentialLines) {
         baseWithoutPot = applyStatDelta(
@@ -817,7 +952,6 @@ export function enumerateUpgradeCandidates(
         soulRingOrForceShield: profile.isSoulRingOrForceShield && item.slot === 'secondary',
       };
 
-      // Deduplicate order-independent triples via cached enumeration per cube choice
       const bestFrontierByBucket = new Map<
         number,
         {
@@ -895,7 +1029,7 @@ export function enumerateUpgradeCandidates(
         for (const pt of points) {
           if (pt.fdGainPct > maxGain + 0.05) {
             maxGain = pt.fdGainPct;
-            const key = Math.round(pt.fdGainPct * 10); // 0.1% FD resolution buckets across cube choices
+            const key = Math.round(pt.fdGainPct * 10);
             const prevBest = bestFrontierByBucket.get(key);
             if (!prevBest || pt.expectedCost < prevBest.expectedCost) {
               bestFrontierByBucket.set(key, {
@@ -920,7 +1054,7 @@ export function enumerateUpgradeCandidates(
           const pt = sortedFrontier[idx]!;
           const cubeName =
             pt.cubeType === 'quanah_qc'
-              ? 'Quanah QC'
+              ? 'Quanah QC (20/roll)'
               : pt.cubeType === 'bright'
                 ? 'Bright Cube'
                 : 'Glowing Cube';
@@ -931,14 +1065,32 @@ export function enumerateUpgradeCandidates(
             label: l.label,
           }));
 
-          const applyPot = (s: CharacterState): CharacterState => ({
-            ...s,
-            equipped: s.equipped.map((eq) =>
-              eq.id === item.id
-                ? { ...eq, potentialTier: targetTier, potentialLines: newLines }
-                : eq,
-            ),
-          });
+          const applyPot = (s: CharacterState): CharacterState => {
+            let nextSw = s.statWindow;
+            if (nextSw) {
+              for (const oldLine of item.potentialLines) {
+                nextSw = applyStatDeltaToStatWindow(
+                  nextSw,
+                  profile,
+                  buildPotentialLineDelta(oldLine, profile.attackType, -1),
+                );
+              }
+              nextSw = applyStatDeltaToStatWindow(
+                nextSw,
+                profile,
+                combinePotentialTripleDelta(newLines, profile.attackType),
+              );
+            }
+            return {
+              ...s,
+              statWindow: nextSw,
+              equipped: s.equipped.map((eq) =>
+                eq.id === item.id
+                  ? { ...eq, potentialTier: targetTier, potentialLines: newLines }
+                  : eq,
+              ),
+            };
+          };
           const afterState = applyPot(state);
           const currency = potRuleset.currency as UpgradeCurrency;
 
@@ -953,6 +1105,7 @@ export function enumerateUpgradeCandidates(
               itemName: item.name,
               slot: item.slot,
               system: 'potential',
+              trackId: 'potential',
               objectiveSystem: 'potential',
               title:
                 item.potentialTier !== targetTier
@@ -964,7 +1117,7 @@ export function enumerateUpgradeCandidates(
               expectedCost: pt.expectedCost,
               p50Cost: pt.expectedCost * 0.693,
               p90Cost: pt.expectedCost * 2.303,
-              expectedRollsOrAttempts: pt.expectedRolls + (tierUp.expectedRolls > 0 ? 0 : 0),
+              expectedRollsOrAttempts: pt.expectedRolls,
               expectedBooms: 0,
               zeroBoomProbability: 1,
               sparesOwned: item.ownedSpares,
@@ -978,7 +1131,7 @@ export function enumerateUpgradeCandidates(
       }
     }
 
-    // 4. Bonus Stat (Flame) Candidates
+    // 3. Bonus Stat (Exact Flame Lines) Candidates
     if ((item.canFlame ?? caps.canFlame) && !isMapae) {
       const flameRuleset =
         state.serverMode === 'quanah' ? quanahRuleset : heroicRuleset;
@@ -988,6 +1141,7 @@ export function enumerateUpgradeCandidates(
           : config.heroicFlameType ?? 'eternal';
       const flameCfg = flameRuleset.getFlameConfig(flameType, item.isFlameAdvantaged);
 
+      const secEqRatio = Math.max(0.01, equivalences.secondaryStatInScaledPrimaryStat);
       const attEqRatio = Math.max(1, equivalences.attackInScaledPrimaryStat);
       const allStatEqRatio = Math.max(
         1,
@@ -1000,7 +1154,7 @@ export function enumerateUpgradeCandidates(
 
       let currentScore = item.flameStat[primaryStat] ?? 0;
       for (const s of profile.secondaryStats) {
-        currentScore += (item.flameStat[s] ?? 0) * 0.1;
+        currentScore += (item.flameStat[s] ?? 0) * secEqRatio;
       }
       currentScore += item.flameAttack * attEqRatio;
       currentScore += (item.flameAllStatPct ?? 0) * allStatEqRatio;
@@ -1015,7 +1169,7 @@ export function enumerateUpgradeCandidates(
           case 'luk': {
             const key = opt.id.toUpperCase() as StatType;
             if (key === primaryStat) return value;
-            if (profile.secondaryStats.includes(key)) return value * 0.1;
+            if (profile.secondaryStats.includes(key)) return value * secEqRatio;
             return 0;
           }
           case 'str_dex':
@@ -1028,7 +1182,7 @@ export function enumerateUpgradeCandidates(
             let s = 0;
             for (const p of parts) {
               if (p === primaryStat) s += value;
-              else if (profile.secondaryStats.includes(p)) s += value * 0.1;
+              else if (profile.secondaryStats.includes(p)) s += value * secEqRatio;
             }
             return s;
           }
@@ -1048,13 +1202,13 @@ export function enumerateUpgradeCandidates(
         }
       };
 
-      const flameCacheKey = `${item.slot === 'weapon' ? 'weapon' : 'armor'}|${item.itemLevel}|${item.isFlameAdvantaged}|${flameType}|${item.baseWeaponAttack ?? 0}`;
+      const flameCacheKey = `${item.slot === 'weapon' ? 'weapon' : 'armor'}|${item.itemLevel}|${item.isFlameAdvantaged}|${flameType}|${item.baseWeaponAttack ?? item.baseAttack}|${allStatEqRatio.toFixed(2)}|${attEqRatio.toFixed(2)}`;
       let dist = flameDistCache.get(flameCacheKey);
       if (!dist) {
         dist = evaluateFlameDistribution(flameRuleset, {
           slot: item.slot === 'weapon' ? 'weapon' : 'armor',
           itemLevel: item.itemLevel,
-          baseWeaponAttack: item.baseWeaponAttack,
+          baseWeaponAttack: item.baseWeaponAttack ?? item.baseAttack,
           isFlameAdvantaged: item.isFlameAdvantaged,
           flameType,
           scoreQuantizationScale: item.slot === 'weapon' ? 2 : 5,
@@ -1087,8 +1241,15 @@ export function enumerateUpgradeCandidates(
         const expectedCost = expectedRolls * flameCfg.costPerRoll;
         const gainEquivStat = roundedScore - currentScore;
 
+        const flameDelta: StatDelta = {
+          scaledStat: { [primaryStat]: gainEquivStat },
+        };
+
         const applyFlame = (s: CharacterState): CharacterState => ({
           ...s,
+          statWindow: s.statWindow
+            ? applyStatDeltaToStatWindow(s.statWindow, profile, flameDelta)
+            : undefined,
           equipped: s.equipped.map((eq) =>
             eq.id === item.id
               ? {
@@ -1117,6 +1278,7 @@ export function enumerateUpgradeCandidates(
               itemName: item.name,
               slot: item.slot,
               system: 'flame',
+              trackId: 'flame',
               objectiveSystem: 'flame',
               title: `Flame → ${roundedScore} Score (${tgt.label})`,
               detail: `+${Math.round(gainEquivStat)} equiv ${primaryStat} above current (${Math.round(currentScore)})`,
@@ -1145,428 +1307,20 @@ export function enumerateUpgradeCandidates(
     }
   }
 
-  // 5. Quanah-Only Upgrades: Jewels & 18/18 Equipment Skill / Orb Transfers
-  if (state.serverMode === 'quanah') {
-    const libaeSlotSet = new Set<string>(QUANAH_LIBAE_SKILL_SLOTS);
-    // 5a. Jewel Socketing & Level-Ups
-    for (const item of state.equipped) {
-      if (!libaeSlotSet.has(item.slot)) continue;
-      if (!item.socketColors || item.socketColors.length === 0) continue;
-      if (!item.socketedJewels) continue;
-      const nonLockedColors = item.socketColors.filter(
-        (c): c is JewelColor => c !== 'locked',
-      );
-      const compat = scoreSocketCompatibility(nonLockedColors, profile);
-
-      for (let idx = 0; idx < item.socketColors.length; idx++) {
-        const sColor = item.socketColors[idx]!;
-        if (sColor === 'locked') continue;
-        const currentJewel = item.socketedJewels?.[idx] ?? null;
-
-        if (!currentJewel) {
-          if (sColor !== 'prismatic' && !compat.usableColors.includes(sColor)) {
-            continue;
-          }
-          const newJewel: JewelInstance =
-            sColor === 'prismatic'
-              ? { color: 'prismatic', level: 1, statKind: primaryStat }
-              : { color: sColor, level: 1, statKind: primaryStat };
-          const plan = planJewelUpgrade({
-            color: sColor,
-            currentLevel: 0,
-            targetLevel: 1,
-            currentDust: state.dustHeld,
-          });
-          const jDelta = evaluateJewelStatDelta([newJewel], profile, {
-            affectedByStatPct: state.jewelsAffectedByStatPct,
-          });
-          const nextSnap = applyStatDelta(reconciled.snapshot, jDelta.statDelta);
-          const fdGainPct = computeFinalDamageGainPct(
-            reconciled.snapshot,
-            nextSnap,
-            evalCtx,
-          );
-          const applySock = (s: CharacterState): CharacterState => ({
-            ...s,
-            equipped: s.equipped.map((eq) => {
-              if (eq.id !== item.id) return eq;
-              const arr: Array<JewelInstance | null> = eq.socketedJewels
-                ? [...eq.socketedJewels]
-                : new Array(eq.socketColors!.length).fill(null);
-              arr[idx] = newJewel;
-              return { ...eq, socketedJewels: arr };
-            }),
-          });
-          if (fdGainPct > 0.01) {
-            candidates.push(
-              makeCandidateObject({
-                state,
-                afterState: applySock(state),
-                reconciled,
-                config,
-                id: `jewel:socket:${item.id}:${idx}`,
-                itemId: item.id,
-                itemName: item.name,
-                slot: item.slot,
-                system: 'jewel',
-                objectiveSystem: 'jewel',
-                title: `Socket ${sColor.toUpperCase()} Jewel Lv.1 (${primaryStat})`,
-                detail: `Fill empty ${sColor} socket #${idx + 1}`,
-                fdGainPct,
-                currency: 'dust',
-                expectedCost: plan.exchangeDustCostPerCopy,
-                p50Cost: plan.exchangeDustCostPerCopy,
-                p90Cost: plan.exchangeDustCostPerCopy,
-                expectedRollsOrAttempts: 1,
-                expectedBooms: 0,
-                zeroBoomProbability: 1,
-                sparesOwned: 0,
-                sparesNeeded: 1,
-                recommendedModeSummary: `${plan.exchangeDustCostPerCopy} Dust`,
-                itemRef: item,
-                apply: applySock,
-              }),
-            );
-          }
-        } else if (currentJewel.level < 5) {
-          // Prismatic skill jewel upgrades only score if 3/3 gate is already met
-          if (
-            currentJewel.statKind === 'SKILL_LV' &&
-            currentJewel.targetSkillId &&
-            !reconciled.activeEquipSkills.bySkill[currentJewel.targetSkillId]?.gateMet
-          ) {
-            continue;
-          }
-
-          const nextLv = (currentJewel.level + 1) as JewelLevel;
-          const ownedMatching = state.looseJewels.filter(
-            (lj) =>
-              lj.color === currentJewel.color &&
-              lj.statKind === currentJewel.statKind &&
-              lj.targetSkillId === currentJewel.targetSkillId,
-          ).length;
-
-          const plan = planJewelUpgrade({
-            color: currentJewel.color,
-            currentLevel: currentJewel.level,
-            targetLevel: nextLv,
-            ownedDuplicateCopies: ownedMatching,
-            currentDust: state.dustHeld,
-          });
-
-          const upgradedJewel: JewelInstance = { ...currentJewel, level: nextLv };
-          const oldEval = evaluateJewelStatDelta([currentJewel], profile, {
-            affectedByStatPct: state.jewelsAffectedByStatPct,
-          });
-          const newEval = evaluateJewelStatDelta([upgradedJewel], profile, {
-            affectedByStatPct: state.jewelsAffectedByStatPct,
-          });
-
-          let fdGainPct = 0;
-          if (currentJewel.statKind === 'SKILL_LV' && currentJewel.targetSkillId) {
-            const def = QUANAH_EQUIP_SKILLS[currentJewel.targetSkillId];
-            const baseLv =
-              reconciled.activeEquipSkills.bySkill[currentJewel.targetSkillId]
-                ?.activeLevel ?? 3;
-            const prevFd = def.fdPctByLevel[baseLv] ?? 0;
-            const nextFd = def.fdPctByLevel[Math.min(8, baseLv + 1)] ?? 0;
-            const nextSnap = applyStatDelta(reconciled.snapshot, {
-              removeFinalDamageSources: prevFd > 0 ? [prevFd] : [],
-              addFinalDamageSources: nextFd > 0 ? [nextFd] : [],
-            });
-            fdGainPct = computeFinalDamageGainPct(
-              reconciled.snapshot,
-              nextSnap,
-              evalCtx,
-            );
-          } else {
-            const diffDelta: StatDelta = {
-              scaledStat: {
-                STR: (newEval.statDelta.scaledStat?.STR ?? 0) - (oldEval.statDelta.scaledStat?.STR ?? 0),
-                DEX: (newEval.statDelta.scaledStat?.DEX ?? 0) - (oldEval.statDelta.scaledStat?.DEX ?? 0),
-                INT: (newEval.statDelta.scaledStat?.INT ?? 0) - (oldEval.statDelta.scaledStat?.INT ?? 0),
-                LUK: (newEval.statDelta.scaledStat?.LUK ?? 0) - (oldEval.statDelta.scaledStat?.LUK ?? 0),
-                HP: (newEval.statDelta.scaledStat?.HP ?? 0) - (oldEval.statDelta.scaledStat?.HP ?? 0),
-              },
-              unaffectedStat: {
-                STR: (newEval.statDelta.unaffectedStat?.STR ?? 0) - (oldEval.statDelta.unaffectedStat?.STR ?? 0),
-                DEX: (newEval.statDelta.unaffectedStat?.DEX ?? 0) - (oldEval.statDelta.unaffectedStat?.DEX ?? 0),
-                INT: (newEval.statDelta.unaffectedStat?.INT ?? 0) - (oldEval.statDelta.unaffectedStat?.INT ?? 0),
-                LUK: (newEval.statDelta.unaffectedStat?.LUK ?? 0) - (oldEval.statDelta.unaffectedStat?.LUK ?? 0),
-                HP: (newEval.statDelta.unaffectedStat?.HP ?? 0) - (oldEval.statDelta.unaffectedStat?.HP ?? 0),
-              },
-              attack: (newEval.statDelta.attack ?? 0) - (oldEval.statDelta.attack ?? 0),
-            };
-            const nextSnap = applyStatDelta(reconciled.snapshot, diffDelta);
-            fdGainPct = computeFinalDamageGainPct(
-              reconciled.snapshot,
-              nextSnap,
-              evalCtx,
-            );
-          }
-
-          const dustNeeded = plan.additionalCopiesAfterOwned * plan.exchangeDustCostPerCopy;
-          const applyJwl = (s: CharacterState): CharacterState => ({
-            ...s,
-            equipped: s.equipped.map((eq) => {
-              if (eq.id !== item.id) return eq;
-              const arr = [...(eq.socketedJewels ?? [])];
-              arr[idx] = upgradedJewel;
-              return { ...eq, socketedJewels: arr };
-            }),
-          });
-
-          if (fdGainPct > 0.01) {
-            candidates.push(
-              makeCandidateObject({
-                state,
-                afterState: applyJwl(state),
-                reconciled,
-                config,
-                id: `jewel:up:${item.id}:${idx}:${nextLv}`,
-                itemId: item.id,
-                itemName: item.name,
-                slot: item.slot,
-                system: 'jewel',
-                objectiveSystem: 'jewel',
-                title: `Jewel Lv.${currentJewel.level} → Lv.${nextLv} (${currentJewel.statKind})`,
-                detail: `${plan.additionalCopiesAfterOwned} copies (${dustNeeded.toLocaleString()} Dust)`,
-                fdGainPct,
-                currency: 'dust',
-                expectedCost: dustNeeded,
-                p50Cost: dustNeeded,
-                p90Cost: dustNeeded,
-                expectedRollsOrAttempts: plan.additionalCopiesAfterOwned,
-                expectedBooms: 0,
-                zeroBoomProbability: 1,
-                sparesOwned: ownedMatching,
-                sparesNeeded: plan.additionalCopiesAfterOwned,
-                recommendedModeSummary: `${plan.totalCopiesRequired} total copies`,
-                itemRef: item,
-                apply: applyJwl,
-              }),
-            );
-          }
-        }
-      }
-    }
-
-    // 5b. 18/18 Equipment Skill Swaps & Dimensional Orb Transfers
-    const libaeSlots: LibaeArmorSlot[] = [
-      'hat',
-      'top',
-      'bottom',
-      'shoes',
-      'gloves',
-      'cape',
-    ];
-    const poolBySlot: Partial<Record<LibaeArmorSlot, ArmorPieceCandidate[]>> = {};
-    let hasAllLibae = true;
-
-    for (const slot of libaeSlots) {
-      const eq = state.equipped.find((i) => i.slot === slot);
-      if (!eq || !eq.equipSkills) {
-        hasAllLibae = false;
-        break;
-      }
-      const eqCompat = scoreSocketCompatibility(
-        (eq.socketColors ?? []).filter((c): c is JewelColor => c !== 'locked'),
-        profile,
-      );
-      const list: ArmorPieceCandidate[] = [
-        {
-          id: eq.id,
-          slot,
-          skills: eq.equipSkills,
-          usableSocketCount: eqCompat.usableCount,
-          isEquipped: true,
-          label: eq.name,
-        },
-      ];
-      for (const bag of state.bagKeepers) {
-        if (bag.slot === slot) {
-          const bCompat = scoreSocketCompatibility(
-            bag.socketColors.filter((c): c is JewelColor => c !== 'locked'),
-            profile,
-          );
-          list.push({
-            id: bag.id,
-            slot,
-            skills: bag.equipSkills,
-            usableSocketCount: bCompat.usableCount,
-            isEquipped: false,
-            label: bag.name,
-          });
-        }
-      }
-      poolBySlot[slot] = list;
-    }
-
-    if (hasAllLibae && state.bagKeepers.length > 0) {
-      const solved = solve18of18(
-        poolBySlot as Readonly<Record<LibaeArmorSlot, readonly ArmorPieceCandidate[]>>,
-        config.targetBuild18of18 ?? 'eu_18_18',
-        { classId: state.classId },
-      );
-
-      // Check whether applying any winning bag pieces directly OR via Orb transfer improves FD%
-      let anyDiff = false;
-      for (const slot of libaeSlots) {
-        const eq = state.equipped.find((i) => i.slot === slot)!;
-        if (solved.bestSet[slot].id !== eq.id) {
-          anyDiff = true;
-          break;
-        }
-      }
-
-      if (anyDiff) {
-        // Build two realistic options if applicable:
-        // Option A: Dimensional Orb transfers (keeps equipped 22★ item's SF/Pot/Sockets, costs 1200 Bytes/Orb)
-        // Option B: Direct bag keeper swap (no Orbs, switches stars to bag keeper's stars — demonstrates CP Trap!)
-        const changedSlots = libaeSlots.filter((slot) => {
-          const eq = state.equipped.find((i) => i.slot === slot)!;
-          return solved.bestSet[slot].id !== eq.id;
-        });
-
-        const orbCount = changedSlots.length;
-        const applyOrbSkills = (s: CharacterState): CharacterState => ({
-          ...s,
-          equipped: s.equipped.map((eq) => {
-            if (!LIBAE_SLOT_SET.has(eq.slot)) return eq;
-            const win = solved.bestSet[eq.slot as LibaeArmorSlot];
-            return { ...eq, equipSkills: win.skills };
-          }),
-        });
-
-        const afterOrbState = applyOrbSkills(state);
-        const orbNextSnap = reconcileCharacterState(
-          afterOrbState,
-          config.combatContext,
-        ).snapshot;
-        const orbFdGain = computeFinalDamageGainPct(
-          reconciled.snapshot,
-          orbNextSnap,
-          evalCtx,
-        );
-
-        if (orbFdGain > 0.05) {
-          const bytesCost = orbCount * QUANAH_ENHANCEMENT_COSTS.orbBytesCost;
-          candidates.push(
-            makeCandidateObject({
-              state,
-              afterState: afterOrbState,
-              reconciled,
-              config,
-              id: `skill:orb:${changedSlots.join('+')}`,
-              itemId: changedSlots.join(','),
-              itemName: `18/18 Skill Orb Transfer (${changedSlots.join(', ')})`,
-              slot: changedSlots[0]!,
-              system: 'equip_skill',
-              objectiveSystem: 'equip_skill',
-              title: `Transfer ${solved.matchedCount}/18 Skills via ${orbCount} Orb(s)`,
-              detail: `Keep equipped SF/Sockets; Bytes cost ${bytesCost.toLocaleString()}`,
-              fdGainPct: orbFdGain,
-              currency: 'bytes',
-              expectedCost: bytesCost,
-              p50Cost: bytesCost,
-              p90Cost: bytesCost,
-              expectedRollsOrAttempts: orbCount,
-              expectedBooms: 0,
-              zeroBoomProbability: 1,
-              sparesOwned: Math.floor(state.bytesHeld / QUANAH_ENHANCEMENT_COSTS.orbBytesCost),
-              sparesNeeded: orbCount,
-              recommendedModeSummary: 'Dimensional Orb',
-              apply: applyOrbSkills,
-            }),
-          );
-        }
-
-        // Direct bag swap (e.g., bag 3L piece with lower stars replacing higher-star placeholder)
-        const applyDirectSwap = (s: CharacterState): CharacterState => ({
-          ...s,
-          equipped: s.equipped.map((eq) => {
-            if (!LIBAE_SLOT_SET.has(eq.slot)) return eq;
-            const slot = eq.slot as LibaeArmorSlot;
-            const win = solved.bestSet[slot];
-            if (win.id === eq.id) return eq;
-            const keeper = s.bagKeepers.find((b) => b.id === win.id);
-            if (!keeper) return eq;
-            const nextStars = keeper.stars ?? eq.stars;
-            const starDiff = getStarForceStatDelta(
-              eq.itemLevel,
-              Math.min(nextStars, eq.stars),
-              Math.max(nextStars, eq.stars),
-              eq.slot,
-              0,
-            );
-            const sign = nextStars >= eq.stars ? 1 : -1;
-            const pStat = profile.primaryStats[0] ?? 'STR';
-            const nextSfStat = {
-              ...eq.sfStat,
-              [pStat]: Math.max(0, (eq.sfStat[pStat] ?? 0) + sign * starDiff.stat),
-            };
-            return {
-              ...eq,
-              name: keeper.name,
-              stars: nextStars,
-              sfStat: nextSfStat,
-              sfAttack: Math.max(0, eq.sfAttack + sign * starDiff.attack),
-              equipSkills: keeper.equipSkills,
-            };
-          }),
-        });
-
-        const afterSwapState = applyDirectSwap(state);
-        const swapSnap = reconcileCharacterState(
-          afterSwapState,
-          config.combatContext,
-        ).snapshot;
-        const swapFdGain = computeFinalDamageGainPct(
-          reconciled.snapshot,
-          swapSnap,
-          evalCtx,
-        );
-
-        if (swapFdGain > 0.05) {
-          candidates.push(
-            makeCandidateObject({
-              state,
-              afterState: afterSwapState,
-              reconciled,
-              config,
-              id: `skill:swap:${changedSlots.join('+')}`,
-              itemId: changedSlots[0]!,
-              itemName: `Equip Bag 3L Piece (${changedSlots.join(', ')})`,
-              slot: changedSlots[0]!,
-              system: 'equip_skill',
-              objectiveSystem: 'equip_skill',
-              title: `Equip Bag Keeper(s) → ${solved.matchedCount}/18`,
-              detail: `Swaps in scanned bag 3L piece(s) directly (free, 0 Orbs)`,
-              fdGainPct: swapFdGain,
-              currency: 'bytes',
-              expectedCost: 0,
-              p50Cost: 0,
-              p90Cost: 0,
-              expectedRollsOrAttempts: 1,
-              expectedBooms: 0,
-              zeroBoomProbability: 1,
-              sparesOwned: 1,
-              sparesNeeded: 0,
-              recommendedModeSummary: 'Direct Bag Swap',
-              apply: applyDirectSwap,
-            }),
-          );
-        }
-      }
-    }
-  }
-
-  const sortBy = config.sortBy ?? 'fdPerHour';
+  const sortBy = config.sortBy ?? getDefaultSortMetric(state.serverMode);
   candidates.sort((a, b) => getSortValue(b, sortBy) - getSortValue(a, sortBy));
+
+  const { trackSummaries, bestTrack } = buildTrackSummaries(
+    candidates,
+    state.serverMode,
+    sortBy,
+  );
 
   return {
     reconciled,
     candidates,
+    trackSummaries,
+    bestTrack,
     blockedNotices,
     elapsedMs: performance.now() - startMs,
   };

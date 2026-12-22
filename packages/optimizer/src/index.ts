@@ -1,5 +1,6 @@
 export * from './types.ts';
 export {
+  applyStatDeltaToStatWindow,
   buildCharacterSnapshotFromState,
   buildCharacterSnapshotParts,
   computeProxyCp,
@@ -7,6 +8,7 @@ export {
   isEquipmentExpired,
   pruneExpiredEquipment,
   reconcileCharacterState,
+  resolveEffectiveStatWindow,
   type SnapshotBuildResult,
 } from './reconcile.ts';
 export {

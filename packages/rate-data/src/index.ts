@@ -5,3 +5,4 @@ export * from './potential.ts';
 export * from './quanah.ts';
 export * from './classes.ts';
 export * from './items.ts';
+export * from './weapons.ts';

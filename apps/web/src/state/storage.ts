@@ -1,4 +1,4 @@
-import { QUANAH_LIBAE_SKILL_SLOTS } from '@maple-opt/rate-data';
+import type { OptimizationMode } from '@maple-opt/rate-data';
 import {
   ANGELIC_BUSTER_HEROIC_PRESET,
   DEFAULT_HEROIC_FARM_RATES,
@@ -6,61 +6,164 @@ import {
   EREL_QUANAH_PRESET,
   type CharacterState,
   type FarmRates,
+  type UpgradeSortMetric,
 } from '@maple-opt/optimizer';
+
+export type AppTab = 'stats' | 'gear' | 'optimizer';
+
+export interface WorkspaceUiPrefs {
+  readonly activeTab: AppTab;
+  readonly optimizationMode: OptimizationMode;
+  readonly enemyPdrPct: number;
+  readonly isBoss: boolean;
+  readonly sortByQuanah: UpgradeSortMetric;
+  readonly sortByHeroic: UpgradeSortMetric;
+  readonly heroicShiningSf: boolean;
+  readonly heroicThirtyOff: boolean;
+  readonly heroicBoomReduction: boolean;
+  readonly heroicFiveTenFifteen: boolean;
+  readonly heroicSafeguard15To17: boolean;
+  readonly heroicCubePreference: 'auto' | 'bright' | 'glowing';
+  readonly heroicFlameType: 'eternal' | 'powerful';
+  readonly dmt: boolean;
+}
 
 export interface WorkspaceSnapshot {
   readonly version: number;
+  readonly savedAtIso: string;
   readonly characters: readonly CharacterState[];
   readonly activeCharacterId: string;
   readonly quanahFarmRates: FarmRates;
   readonly heroicFarmRates: FarmRates;
+  readonly uiPrefs: WorkspaceUiPrefs;
 }
 
-const LIBAE_SLOT_SET = new Set<string>(QUANAH_LIBAE_SKILL_SLOTS);
-
-export function sanitizeCharacterEquipment(
-  charState: CharacterState,
-): CharacterState {
-  let changed = false;
-  const cleaned = charState.equipped.map((item) => {
-    if (LIBAE_SLOT_SET.has(item.slot)) return item;
-    if (
-      item.socketColors !== undefined ||
-      item.socketedJewels !== undefined ||
-      item.equipSkills !== undefined
-    ) {
-      changed = true;
-      return {
-        ...item,
-        socketColors: undefined,
-        socketedJewels: undefined,
-        equipSkills: undefined,
-      };
-    }
-    return item;
-  });
-  return changed ? { ...charState, equipped: cleaned } : charState;
-}
-
-function sanitizeWorkspace(snap: WorkspaceSnapshot): WorkspaceSnapshot {
-  return {
-    ...snap,
-    characters: snap.characters.map(sanitizeCharacterEquipment),
-  };
-}
+export const DEFAULT_UI_PREFS: WorkspaceUiPrefs = {
+  activeTab: 'stats',
+  optimizationMode: 'in_quanah',
+  enemyPdrPct: 300,
+  isBoss: true,
+  sortByQuanah: 'fdPer1kQc',
+  sortByHeroic: 'fdPer1BMeso',
+  heroicShiningSf: false,
+  heroicThirtyOff: false,
+  heroicBoomReduction: false,
+  heroicFiveTenFifteen: false,
+  heroicSafeguard15To17: true,
+  heroicCubePreference: 'auto',
+  heroicFlameType: 'eternal',
+  dmt: false,
+};
 
 const DB_NAME = 'maple-opt-db';
 const STORE_NAME = 'workspace';
-const KEY_NAME = 'main-state';
-const LS_FALLBACK_KEY = 'maple-opt-workspace-v1';
+const KEY_NAME = 'main-state-v2';
+const LS_KEY = 'maple-opt-workspace-v2';
+const LEGACY_LS_KEY = 'maple-opt-workspace-v1';
+
+function sanitizeCharacter(raw: CharacterState): CharacterState {
+  const defaultPreset =
+    raw.serverMode === 'quanah' ? EREL_QUANAH_PRESET : ANGELIC_BUSTER_HEROIC_PRESET;
+
+  // Strip any legacy fields (jewels, equipSkills, bagKeepers, etc.) safely
+  const equipped = Array.isArray(raw.equipped)
+    ? raw.equipped.map((item) => ({
+        id: item.id,
+        name: item.name,
+        slot: item.slot,
+        itemLevel: item.itemLevel,
+        stars: item.stars,
+        maxStars: item.maxStars,
+        baseStat: item.baseStat ?? {},
+        sfStat: item.sfStat ?? {},
+        flameStat: item.flameStat ?? {},
+        flameAllStatPct: item.flameAllStatPct,
+        flameBossDmgPct: item.flameBossDmgPct,
+        flameDmgPct: item.flameDmgPct,
+        baseAttack: item.baseAttack ?? 0,
+        sfAttack: item.sfAttack ?? 0,
+        flameAttack: item.flameAttack ?? 0,
+        baseWeaponAttack: item.baseWeaponAttack,
+        isFlameAdvantaged: Boolean(item.isFlameAdvantaged),
+        potentialTier: item.potentialTier ?? 'none',
+        potentialLines: Array.isArray(item.potentialLines) ? item.potentialLines : [],
+        ownedSpares: item.ownedSpares ?? 0,
+        gearRole: item.gearRole,
+        canStarForce: item.canStarForce,
+        canPotential: item.canPotential,
+        canFlame: item.canFlame,
+        isSpecialSkillRing: item.isSpecialSkillRing,
+        sfPreset: item.sfPreset,
+        sfCustomModes: item.sfCustomModes,
+        isLibae: item.isLibae,
+        isHologram: item.isHologram,
+        isMapaeBadge: item.isMapaeBadge,
+        expiresAtIso: item.expiresAtIso,
+        spareCategory: item.spareCategory,
+      }))
+    : [];
+
+  return {
+    id: raw.id || `char-${Date.now()}`,
+    name: raw.name || defaultPreset.name,
+    serverMode: raw.serverMode === 'heroic' ? 'heroic' : 'quanah',
+    classId: raw.classId || defaultPreset.classId,
+    level: Number.isFinite(raw.level) ? raw.level : defaultPreset.level,
+    equipped,
+    statWindow: raw.statWindow ?? defaultPreset.statWindow,
+    quanahWorldBuffEnabled: raw.quanahWorldBuffEnabled,
+    mapaeModules: raw.mapaeModules,
+    observedStats: raw.observedStats,
+  };
+}
+
+function sanitizeWorkspace(snap: Partial<WorkspaceSnapshot>): WorkspaceSnapshot {
+  const chars =
+    Array.isArray(snap.characters) && snap.characters.length > 0
+      ? snap.characters.map(sanitizeCharacter)
+      : [EREL_QUANAH_PRESET, ANGELIC_BUSTER_HEROIC_PRESET];
+
+  const activeId = chars.some((c) => c.id === snap.activeCharacterId)
+    ? snap.activeCharacterId!
+    : chars[0]!.id;
+
+  return {
+    version: 2,
+    savedAtIso: snap.savedAtIso ?? new Date().toISOString(),
+    characters: chars,
+    activeCharacterId: activeId,
+    quanahFarmRates: {
+      ...DEFAULT_QUANAH_FARM_RATES,
+      ...(snap.quanahFarmRates ?? {}),
+      spareHoursByCategory: {
+        ...DEFAULT_QUANAH_FARM_RATES.spareHoursByCategory,
+        ...(snap.quanahFarmRates?.spareHoursByCategory ?? {}),
+      },
+    },
+    heroicFarmRates: {
+      ...DEFAULT_HEROIC_FARM_RATES,
+      ...(snap.heroicFarmRates ?? {}),
+      spareHoursByCategory: {
+        ...DEFAULT_HEROIC_FARM_RATES.spareHoursByCategory,
+        ...(snap.heroicFarmRates?.spareHoursByCategory ?? {}),
+      },
+    },
+    uiPrefs: {
+      ...DEFAULT_UI_PREFS,
+      ...(snap.uiPrefs ?? {}),
+    },
+  };
+}
 
 export function createDefaultWorkspace(): WorkspaceSnapshot {
   return {
-    version: 1,
+    version: 2,
+    savedAtIso: new Date().toISOString(),
     characters: [EREL_QUANAH_PRESET, ANGELIC_BUSTER_HEROIC_PRESET],
     activeCharacterId: EREL_QUANAH_PRESET.id,
     quanahFarmRates: DEFAULT_QUANAH_FARM_RATES,
     heroicFarmRates: DEFAULT_HEROIC_FARM_RATES,
+    uiPrefs: DEFAULT_UI_PREFS,
   };
 }
 
@@ -85,15 +188,33 @@ function openDb(): Promise<IDBDatabase | null> {
   });
 }
 
+/**
+ * Loads synchronously from localStorage first for instant zero-flicker hydration.
+ */
+export function loadWorkspaceSync(): WorkspaceSnapshot {
+  try {
+    const raw = localStorage.getItem(LS_KEY) ?? localStorage.getItem(LEGACY_LS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<WorkspaceSnapshot>;
+      if (parsed && Array.isArray(parsed.characters) && parsed.characters.length > 0) {
+        return sanitizeWorkspace(parsed);
+      }
+    }
+  } catch {
+    // ignore storage access errors
+  }
+  return createDefaultWorkspace();
+}
+
 export async function loadWorkspace(): Promise<WorkspaceSnapshot> {
   const db = await openDb();
   if (db) {
     try {
-      const val = await new Promise<WorkspaceSnapshot | undefined>((resolve) => {
+      const val = await new Promise<Partial<WorkspaceSnapshot> | undefined>((resolve) => {
         const tx = db.transaction(STORE_NAME, 'readonly');
         const store = tx.objectStore(STORE_NAME);
         const getReq = store.get(KEY_NAME);
-        getReq.onsuccess = () => resolve(getReq.result as WorkspaceSnapshot | undefined);
+        getReq.onsuccess = () => resolve(getReq.result as Partial<WorkspaceSnapshot> | undefined);
         getReq.onerror = () => resolve(undefined);
       });
       if (val && Array.isArray(val.characters) && val.characters.length > 0) {
@@ -103,27 +224,20 @@ export async function loadWorkspace(): Promise<WorkspaceSnapshot> {
       // fall through to localStorage
     }
   }
-
-  try {
-    const raw = localStorage.getItem(LS_FALLBACK_KEY);
-    if (raw) {
-      const parsed = JSON.parse(raw) as WorkspaceSnapshot;
-      if (parsed && Array.isArray(parsed.characters) && parsed.characters.length > 0) {
-        return sanitizeWorkspace(parsed);
-      }
-    }
-  } catch {
-    // ignore storage access issues
-  }
-
-  return createDefaultWorkspace();
+  return loadWorkspaceSync();
 }
 
 export async function saveWorkspace(snapshot: WorkspaceSnapshot): Promise<void> {
+  const stamped: WorkspaceSnapshot = {
+    ...snapshot,
+    version: 2,
+    savedAtIso: new Date().toISOString(),
+  };
+
   try {
-    localStorage.setItem(LS_FALLBACK_KEY, JSON.stringify(snapshot));
+    localStorage.setItem(LS_KEY, JSON.stringify(stamped));
   } catch {
-    // ignore
+    // ignore quota errors
   }
 
   const db = await openDb();
@@ -131,7 +245,7 @@ export async function saveWorkspace(snapshot: WorkspaceSnapshot): Promise<void> 
   try {
     await new Promise<void>((resolve) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(snapshot, KEY_NAME);
+      tx.objectStore(STORE_NAME).put(stamped, KEY_NAME);
       tx.oncomplete = () => resolve();
       tx.onerror = () => resolve();
     });
@@ -155,7 +269,7 @@ export function importCharacterJson(rawJson: string): CharacterState {
   ) {
     throw new Error('Invalid character JSON format.');
   }
-  return sanitizeCharacterEquipment({
+  return sanitizeCharacter({
     ...EREL_QUANAH_PRESET,
     ...parsed,
     id: parsed.id ?? `imported-${Date.now()}`,

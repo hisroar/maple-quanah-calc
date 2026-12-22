@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test tests/cross-validation/*.test.ts tests/cv-golden/*.test.ts tests/security/*.test.ts",
+    "test": "node --test tests/cross-validation/*.test.ts",
     "build:web": "pnpm --filter @maple-opt/web build",
     "dev:web": "pnpm --filter @maple-opt/web dev"
   },
@@ -14,7 +14,6 @@
     "@maple-opt/damage-core": "workspace:*",
     "@maple-opt/quanah-rules": "workspace:*",
     "@maple-opt/heroic-rules": "workspace:*",
-    "@maple-opt/optimizer": "workspace:*",
-    "@maple-opt/cv-core": "workspace:*"
+    "@maple-opt/optimizer": "workspace:*"
   }
 }

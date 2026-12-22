@@ -147,8 +147,6 @@ export type UpgradeSystemKind =
   | 'starforce'
   | 'potential'
   | 'flame'
-  | 'jewel'
-  | 'equip_skill'
   | 'mapae_badge'
   | 'hologram';
 
@@ -174,8 +172,6 @@ const DEFAULT_PERSISTS_POST_LEAP: Readonly<Record<UpgradeSystemKind, boolean>> =
   starforce: true,
   potential: true,
   flame: true,
-  jewel: false,
-  equip_skill: false,
   mapae_badge: false,
   hologram: false,
 };

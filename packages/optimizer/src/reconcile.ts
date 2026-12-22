@@ -1,31 +1,29 @@
 import {
-  QUANAH_LIBAE_SKILL_SLOTS,
   QUANAH_MAPAE_MODULES,
   QUANAH_WORLD_BUFF,
   getClassProfile,
-  type LibaeArmorSlot,
-  type QuanahEquipSkillId,
+  inferBowBaseAttack,
+  type ClassProfile,
   type StatType,
+  type WeaponBowConversionInput,
 } from '@maple-opt/rate-data';
 import {
-  aggregateFinalDamageMultiplier,
+  aggregateIed,
   applyStatDelta,
+  buildSnapshotFromStatWindow,
   calibrateBaseline,
+  computeEffectiveStat,
+  computeExactCombatPower,
   computeRelativeDps,
   computeStatEquivalences,
   type CharacterSnapshot,
   type CombatContext,
+  type CombatPowerEvaluation,
   type DamageEvaluation,
+  type StatDelta,
   type StatMap,
+  type StatWindowInput,
 } from '@maple-opt/damage-core';
-import {
-  evaluateActiveEquipSkills,
-  evaluateJewelStatDelta,
-  type ActiveEquipSkillsEvaluation,
-  type JewelInstance,
-  type LibaeEquipSlotSkills,
-  type PrismaticSkillBonus,
-} from '@maple-opt/quanah-rules';
 import { getHeroicPassiveFdPct } from '@maple-opt/heroic-rules';
 import type {
   CharacterState,
@@ -34,7 +32,6 @@ import type {
 } from './types.ts';
 
 const ALL_STAT_TYPES: readonly StatType[] = ['STR', 'DEX', 'INT', 'LUK', 'HP'];
-const LIBAE_SLOT_SET = new Set<string>(QUANAH_LIBAE_SKILL_SLOTS);
 
 function addIntoStatMap(target: Record<StatType, number>, src?: StatMap): void {
   if (!src) return;
@@ -43,17 +40,132 @@ function addIntoStatMap(target: Record<StatType, number>, src?: StatMap): void {
   }
 }
 
+/**
+ * Resolves the effective StatWindowInput by auto-wiring the equipped weapon's
+ * Base/SF/Flame ATT into weaponConversion when not manually overridden.
+ */
+export function resolveEffectiveStatWindow(
+  state: CharacterState,
+): StatWindowInput | undefined {
+  if (!state.statWindow) return undefined;
+  const sw = state.statWindow;
+  const equippedWeapon = state.equipped.find(
+    (e) => e.slot === 'weapon' && e.gearRole !== 'drop',
+  );
+
+  let weaponConversion: WeaponBowConversionInput | undefined = sw.weaponConversion;
+  if (!weaponConversion && equippedWeapon) {
+    const wBase = equippedWeapon.baseWeaponAttack ?? equippedWeapon.baseAttack;
+    weaponConversion = {
+      itemLevel: equippedWeapon.itemLevel,
+      stars: equippedWeapon.stars,
+      weaponBaseAtt: wBase,
+      weaponSfAtt: equippedWeapon.sfAttack,
+      weaponFlameAtt: equippedWeapon.flameAttack,
+      isFlameAdvantaged: equippedWeapon.isFlameAdvantaged,
+      bowBaseAtt: inferBowBaseAttack(equippedWeapon.name, equippedWeapon.itemLevel),
+    };
+  }
+
+  return {
+    ...sw,
+    classId: state.classId,
+    level: state.level,
+    serverMode: state.serverMode,
+    weaponConversion,
+  };
+}
+
+/**
+ * Applies a marginal StatDelta directly onto a StatWindowInput so that simulated
+ * multi-step budget roadmaps and "Mark Upgraded" actions accurately compound
+ * diminishing returns on top of the Stat Window baseline.
+ */
+export function applyStatDeltaToStatWindow(
+  sw: StatWindowInput,
+  profile: ClassProfile,
+  delta: StatDelta,
+): StatWindowInput {
+  const beforeSnap = buildSnapshotFromStatWindow(sw, profile);
+  const afterSnap = applyStatDelta(beforeSnap, delta);
+  const afterEff = computeEffectiveStat(afterSnap, profile);
+
+  const primary = profile.primaryStats[0] ?? 'STR';
+  const secondary = profile.secondaryStats[0];
+
+  const mainStatPct = Math.max(
+    0,
+    sw.mainStatPct + (delta.statPct?.[primary] ?? 0),
+  );
+  const secondaryStatPct = Math.max(
+    0,
+    sw.secondaryStatPct + (secondary ? (delta.statPct?.[secondary] ?? 0) : 0),
+  );
+  const allStatPct = Math.max(0, sw.allStatPct + (delta.allStatPct ?? 0));
+  const attackPct = Math.max(0, sw.attackPct + (delta.attackPct ?? 0));
+  const nextIedPct = aggregateIed(afterSnap.iedSources) * 100;
+
+  const nextBaseMain =
+    sw.baseMainStat !== undefined
+      ? sw.baseMainStat + (delta.scaledStat?.[primary] ?? 0)
+      : undefined;
+  const nextBaseSec =
+    sw.baseSecondaryStat !== undefined
+      ? sw.baseSecondaryStat + (secondary ? (delta.scaledStat?.[secondary] ?? 0) : 0)
+      : undefined;
+  const nextBaseAtt =
+    sw.baseAttack !== undefined ? sw.baseAttack + (delta.attack ?? 0) : undefined;
+
+  return {
+    ...sw,
+    str: Math.round(afterEff.byStat.STR),
+    dex: Math.round(afterEff.byStat.DEX),
+    int: Math.round(afterEff.byStat.INT),
+    luk: Math.round(afterEff.byStat.LUK),
+    hp: Math.round(afterEff.byStat.HP),
+    baseMainStat: nextBaseMain,
+    baseSecondaryStat: nextBaseSec,
+    baseAttack: nextBaseAtt,
+    mainStatPct,
+    secondaryStatPct,
+    allStatPct,
+    attack: Math.round(afterEff.effectiveAttack),
+    attackPct,
+    damagePct: sw.damagePct + (delta.damagePct ?? 0),
+    bossDamagePct: sw.bossDamagePct + (delta.bossDamagePct ?? 0),
+    normalDamagePct: (sw.normalDamagePct ?? 0) + (delta.normalDamagePct ?? 0),
+    critRatePct: sw.critRatePct + (delta.critRatePct ?? 0),
+    critDamagePct: sw.critDamagePct + (delta.critDamagePct ?? 0),
+    iedPct: nextIedPct,
+    cdrHatSec: Math.max(0, (sw.cdrHatSec ?? 0) + (delta.cdrHatSec ?? 0)),
+  };
+}
+
 export interface SnapshotBuildResult {
   readonly snapshot: CharacterSnapshot;
-  readonly snapshotWithoutHiddenSkills: CharacterSnapshot;
-  readonly activeEquipSkills: ActiveEquipSkillsEvaluation;
+  readonly combatPowerEvaluation?: CombatPowerEvaluation;
+  readonly anchoredToStatWindow: boolean;
   readonly totalComputedBossDmgPct: number;
   readonly totalComputedCritDmgPct: number;
 }
 
 export function buildCharacterSnapshotParts(state: CharacterState): SnapshotBuildResult {
   const profile = getClassProfile(state.classId);
+  const effectiveSw = resolveEffectiveStatWindow(state);
 
+  if (effectiveSw) {
+    const snapshot = buildSnapshotFromStatWindow(effectiveSw, profile);
+    const combatPowerEvaluation = computeExactCombatPower(effectiveSw, profile);
+    return {
+      snapshot,
+      combatPowerEvaluation,
+      anchoredToStatWindow: true,
+      totalComputedBossDmgPct: effectiveSw.bossDamagePct,
+      totalComputedCritDmgPct: effectiveSw.critDamagePct,
+    };
+  }
+
+  // Fallback sum-of-parts path for states without a StatWindowInput
   const scaledStat: Record<StatType, number> = {
     STR: 0,
     DEX: 0,
@@ -76,7 +188,6 @@ export function buildCharacterSnapshotParts(state: CharacterState): SnapshotBuil
     HP: 0,
   };
 
-  // Standard AP base estimation (~5 * level + 18 on primary stat if not explicitly overridden)
   if (state.baseScaledStat) {
     addIntoStatMap(scaledStat, state.baseScaledStat);
   } else {
@@ -101,9 +212,6 @@ export function buildCharacterSnapshotParts(state: CharacterState): SnapshotBuil
 
   const iedSources: number[] = [...(state.baseIedSources ?? [])];
   const finalDamageSources: number[] = [...(state.baseFinalDamageSources ?? [])];
-
-  const equippedJewels: JewelInstance[] = [];
-  const libaeSlotSkills: LibaeEquipSlotSkills[] = [];
 
   for (const item of state.equipped) {
     if (item.gearRole === 'drop') continue;
@@ -164,29 +272,7 @@ export function buildCharacterSnapshotParts(state: CharacterState): SnapshotBuil
           break;
       }
     }
-
-    if (state.serverMode === 'quanah') {
-      if (item.socketedJewels && LIBAE_SLOT_SET.has(item.slot)) {
-        for (const j of item.socketedJewels) {
-          if (j) equippedJewels.push(j);
-        }
-      }
-      if (
-        item.equipSkills &&
-        item.equipSkills.length > 0 &&
-        LIBAE_SLOT_SET.has(item.slot)
-      ) {
-        libaeSlotSkills.push({
-          slot: item.slot as LibaeArmorSlot,
-          skills: item.equipSkills,
-        });
-      }
-    }
   }
-
-  let jewelFlatStat: StatMap | undefined;
-  let jewelAttack = 0;
-  let activeEquipSkills = evaluateActiveEquipSkills([], []);
 
   if (state.serverMode === 'quanah') {
     if (state.quanahWorldBuffEnabled) {
@@ -215,39 +301,18 @@ export function buildCharacterSnapshotParts(state: CharacterState): SnapshotBuil
     if (powerLv >= 30) {
       cdrHatSec += QUANAH_MAPAE_MODULES.power.milestones[30].cdrSec;
     }
-
-    const jewelEval = evaluateJewelStatDelta(equippedJewels, profile, {
-      affectedByStatPct: state.jewelsAffectedByStatPct,
-    });
-    jewelFlatStat = jewelEval.totals.stat;
-    jewelAttack =
-      profile.attackType === 'MATT' ? jewelEval.totals.matt : jewelEval.totals.att;
-
-    const prismatics: PrismaticSkillBonus[] = [];
-    for (const [skillId, bonusLevel] of Object.entries(
-      jewelEval.totals.prismaticSkills,
-    ) as Array<[QuanahEquipSkillId, number | undefined]>) {
-      if (bonusLevel && bonusLevel > 0) {
-        prismatics.push({ skillId, bonusLevel });
-      }
-    }
-    activeEquipSkills = evaluateActiveEquipSkills(libaeSlotSkills, prismatics);
   } else {
-    // GMS Heroic (Reboot) passive Final Damage scaling
     finalDamageSources.push(getHeroicPassiveFdPct(state.level));
   }
 
-  const snapshotWithoutHiddenSkills: CharacterSnapshot = {
+  const snapshot: CharacterSnapshot = {
     classId: state.classId,
     level: state.level,
     scaledStat,
     unaffectedStat,
-    jewelFlatStat,
-    jewelsAffectedByStatPct: state.jewelsAffectedByStatPct,
     statPct,
     allStatPct,
     attack,
-    jewelAttack,
     attackPct,
     damagePct,
     bossDamagePct,
@@ -260,22 +325,11 @@ export function buildCharacterSnapshotParts(state: CharacterState): SnapshotBuil
     observedPower: state.observedStats?.combatPower,
   };
 
-  const snapshot =
-    state.serverMode === 'quanah'
-      ? applyStatDelta(snapshotWithoutHiddenSkills, activeEquipSkills.statDelta)
-      : snapshotWithoutHiddenSkills;
-
-  const totalComputedBossDmgPct =
-    snapshot.bossDamagePct + profile.innateBossDmgPct;
-  const totalComputedCritDmgPct =
-    snapshot.critDamagePct + profile.innateCritDmgPct;
-
   return {
     snapshot,
-    snapshotWithoutHiddenSkills,
-    activeEquipSkills,
-    totalComputedBossDmgPct,
-    totalComputedCritDmgPct,
+    anchoredToStatWindow: false,
+    totalComputedBossDmgPct: snapshot.bossDamagePct + profile.innateBossDmgPct,
+    totalComputedCritDmgPct: snapshot.critDamagePct + profile.innateCritDmgPct,
   };
 }
 
@@ -283,22 +337,20 @@ export function buildCharacterSnapshotFromState(state: CharacterState): Characte
   return buildCharacterSnapshotParts(state).snapshot;
 }
 
-/**
- * Computes proxy Combat Power ignoring hidden Quanah Equipment Skills (matching
- * MapleStory in-game CP UI, which causes swapping a higher-star placeholder for a
- * lower-star 3L EU piece to appear negative in CP even when true FD rises).
- */
 export function computeProxyCp(
   parts: SnapshotBuildResult,
   context: CombatContext = {},
 ): number {
-  const evalNoHidden = computeRelativeDps(parts.snapshotWithoutHiddenSkills, {
+  if (parts.combatPowerEvaluation) {
+    return parts.combatPowerEvaluation.combatPower;
+  }
+  const evalNoPdr = computeRelativeDps(parts.snapshot, {
     ...context,
     isBoss: true,
     enemyPdrPct: 0,
     calibrationFactor: 1,
   });
-  return evalNoHidden.relativeDps;
+  return evalNoPdr.relativeDps;
 }
 
 export function evaluateProxyCpDeltaPct(
@@ -320,9 +372,11 @@ export function reconcileCharacterState(
   const profile = getClassProfile(state.classId);
   const cpBaseline = computeProxyCp(parts, context);
 
+  const observedCp =
+    state.statWindow?.observedCombatPower ?? state.observedStats?.combatPower;
   const calibrationFactor =
-    state.observedStats?.combatPower && state.observedStats.combatPower > 0
-      ? calibrateBaseline(parts.snapshotWithoutHiddenSkills, state.observedStats.combatPower, {
+    !parts.anchoredToStatWindow && observedCp && observedCp > 0
+      ? calibrateBaseline(parts.snapshot, observedCp, {
           ...context,
           isBoss: true,
           enemyPdrPct: 0,
@@ -331,16 +385,12 @@ export function reconcileCharacterState(
 
   const evalCtx: CombatContext = {
     isBoss: true,
-    enemyPdrPct: 300,
+    enemyPdrPct: state.serverMode === 'heroic' ? 380 : 300,
     ...context,
     calibrationFactor,
   };
 
   const evaluation: DamageEvaluation = computeRelativeDps(parts.snapshot, evalCtx);
-  const evalWithoutHidden = computeRelativeDps(
-    parts.snapshotWithoutHiddenSkills,
-    evalCtx,
-  );
   const equivalences = computeStatEquivalences(parts.snapshot, evalCtx);
 
   const primaryStat = profile.primaryStats[0] ?? 'STR';
@@ -356,46 +406,44 @@ export function reconcileCharacterState(
             ? obs?.luk
             : obs?.hp;
 
-  const baselineOffset = {
-    primaryStatDelta:
-      obsPrimaryVal !== undefined
-        ? obsPrimaryVal - evaluation.statBreakdown.byStat[primaryStat]
-        : 0,
-    attackDelta:
-      obs?.attack !== undefined
-        ? obs.attack - evaluation.statBreakdown.effectiveAttack
-        : 0,
-    bossDmgDelta:
-      obs?.bossDamagePct !== undefined
-        ? obs.bossDamagePct - parts.totalComputedBossDmgPct
-        : 0,
-    critDmgDelta:
-      obs?.critDamagePct !== undefined
-        ? obs.critDamagePct - parts.totalComputedCritDmgPct
-        : 0,
-    iedDeltaPct:
-      obs?.iedPct !== undefined ? obs.iedPct - evaluation.iedPct : 0,
-  };
-
-  const hiddenFdMultiplier = aggregateFinalDamageMultiplier(
-    parts.activeEquipSkills.statDelta.addFinalDamageSources ?? [],
-  );
-  const hiddenQuanahFdPct =
-    evalWithoutHidden.relativeDps > 0
-      ? ((evaluation.relativeDps - evalWithoutHidden.relativeDps) /
-          evalWithoutHidden.relativeDps) *
-        100
-      : (hiddenFdMultiplier - 1) * 100;
+  const baselineOffset = parts.anchoredToStatWindow
+    ? {
+        primaryStatDelta: 0,
+        attackDelta: 0,
+        bossDmgDelta: 0,
+        critDmgDelta: 0,
+        iedDeltaPct: 0,
+      }
+    : {
+        primaryStatDelta:
+          obsPrimaryVal !== undefined
+            ? obsPrimaryVal - evaluation.statBreakdown.byStat[primaryStat]
+            : 0,
+        attackDelta:
+          obs?.attack !== undefined
+            ? obs.attack - evaluation.statBreakdown.effectiveAttack
+            : 0,
+        bossDmgDelta:
+          obs?.bossDamagePct !== undefined
+            ? obs.bossDamagePct - parts.totalComputedBossDmgPct
+            : 0,
+        critDmgDelta:
+          obs?.critDamagePct !== undefined
+            ? obs.critDamagePct - parts.totalComputedCritDmgPct
+            : 0,
+        iedDeltaPct:
+          obs?.iedPct !== undefined ? obs.iedPct - evaluation.iedPct : 0,
+      };
 
   return {
     snapshot: parts.snapshot,
     evaluation,
     equivalences,
-    activeEquipSkills: parts.activeEquipSkills,
+    combatPowerEvaluation: parts.combatPowerEvaluation,
+    anchoredToStatWindow: parts.anchoredToStatWindow,
     baselineOffset,
     calibrationFactor,
     cpBaseline,
-    hiddenQuanahFdPct,
   };
 }
 

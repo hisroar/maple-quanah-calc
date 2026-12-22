@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { OptimizationMode, QuanahBuildId } from '@maple-opt/rate-data';
 import {
   DEFAULT_HEROIC_FARM_RATES,
   DEFAULT_QUANAH_FARM_RATES,
@@ -11,19 +10,17 @@ import {
   type ServerMode,
 } from '@maple-opt/optimizer';
 import {
-  createDefaultWorkspace,
   loadWorkspace,
+  loadWorkspaceSync,
   saveWorkspace,
+  type AppTab,
   type WorkspaceSnapshot,
+  type WorkspaceUiPrefs,
 } from './state/storage.ts';
 import { TopBar } from './ui/TopBar.tsx';
+import { StatWindowView } from './ui/StatWindowView.tsx';
+import { GearGridView } from './ui/GearGridView.tsx';
 import { OptimizerView } from './ui/OptimizerView.tsx';
-import { GearInspectorView } from './ui/GearInspectorView.tsx';
-import { StreamCaptureView } from './ui/StreamCaptureView.tsx';
-import { QuanahToolsView } from './ui/QuanahToolsView.tsx';
-import { CalculatorsLabView } from './ui/CalculatorsLabView.tsx';
-
-type AppTab = 'optimizer' | 'gear' | 'capture' | 'quanah' | 'calculators';
 
 function pruneWorkspaceSnapshot(snap: WorkspaceSnapshot): {
   readonly next: WorkspaceSnapshot;
@@ -54,29 +51,24 @@ function pruneWorkspaceSnapshot(snap: WorkspaceSnapshot): {
 }
 
 export function App() {
+  // Synchronous hydration from localStorage so reload never flashes default data
   const [workspace, setWorkspace] = useState<WorkspaceSnapshot>(() =>
-    createDefaultWorkspace(),
+    loadWorkspaceSync(),
   );
-  const [activeTab, setActiveTab] = useState<AppTab>('optimizer');
   const [expiryNotices, setExpiryNotices] = useState<readonly string[]>([]);
-  const [optimizationMode, setOptimizationMode] =
-    useState<OptimizationMode>('in_quanah');
-  const [targetBuild18, setTargetBuild18] = useState<QuanahBuildId>('eu_18_18');
-  const [configPatch, setConfigPatch] = useState<Partial<OptimizerConfig>>({
-    combatContext: { isBoss: true, enemyPdrPct: 300 },
-    heroicCubePreference: 'auto',
-    heroicFlameType: 'eternal',
-    sfSafeguard15To17: true,
-    sortBy: 'fdPerHour',
-  });
   const workspaceRef = useRef<WorkspaceSnapshot>(workspace);
   workspaceRef.current = workspace;
 
   const persistWorkspace = (next: WorkspaceSnapshot) => {
-    setWorkspace(next);
-    void saveWorkspace(next);
+    const stamped: WorkspaceSnapshot = {
+      ...next,
+      savedAtIso: new Date().toISOString(),
+    };
+    setWorkspace(stamped);
+    void saveWorkspace(stamped);
   };
 
+  // Also hydrate from IndexedDB if newer
   useEffect(() => {
     void loadWorkspace().then((loaded) => {
       const { next, notices } = pruneWorkspaceSnapshot(loaded);
@@ -92,8 +84,7 @@ export function App() {
     const timer = window.setInterval(() => {
       const { next, notices } = pruneWorkspaceSnapshot(workspaceRef.current);
       if (notices.length > 0) {
-        setWorkspace(next);
-        void saveWorkspace(next);
+        persistWorkspace(next);
         setExpiryNotices((prev) => [...new Set([...prev, ...notices])]);
       }
     }, 60_000);
@@ -107,12 +98,17 @@ export function App() {
     [workspace],
   );
 
-  // Redirect away from Quanah Tools if currently viewing a Heroic character
-  useEffect(() => {
-    if (activeChar.serverMode === 'heroic' && activeTab === 'quanah') {
-      setActiveTab('optimizer');
-    }
-  }, [activeChar.serverMode, activeTab]);
+  const ui = workspace.uiPrefs;
+
+  const updateUiPrefs = (patch: Partial<WorkspaceUiPrefs>) => {
+    persistWorkspace({
+      ...workspace,
+      uiPrefs: {
+        ...ui,
+        ...patch,
+      },
+    });
+  };
 
   const effectiveFarmRates =
     activeChar.serverMode === 'quanah'
@@ -122,22 +118,30 @@ export function App() {
   const optimizerConfig: OptimizerConfig = useMemo(
     () => ({
       serverMode: activeChar.serverMode,
-      optimizationMode,
-      combatContext:
-        configPatch.combatContext ?? {
-          isBoss: true,
-          enemyPdrPct: activeChar.serverMode === 'heroic' ? 380 : 300,
-        },
-      sfEvents: configPatch.sfEvents,
-      sfSafeguard15To17: configPatch.sfSafeguard15To17 ?? true,
-      heroicCubePreference: configPatch.heroicCubePreference ?? 'auto',
-      heroicFlameType: configPatch.heroicFlameType ?? 'eternal',
-      dmt: configPatch.dmt ?? false,
+      optimizationMode: ui.optimizationMode,
+      combatContext: {
+        isBoss: ui.isBoss,
+        enemyPdrPct: ui.enemyPdrPct,
+      },
+      // Post-v.273: Quanah has NO Sunny Sunday / SSF events
+      sfEvents:
+        activeChar.serverMode === 'heroic'
+          ? {
+              shiningStarForce: ui.heroicShiningSf,
+              thirtyPctOffCost: ui.heroicThirtyOff,
+              sunnySunday30PctLessBoom: ui.heroicBoomReduction,
+              fiveTenFifteen: ui.heroicFiveTenFifteen,
+            }
+          : {},
+      sfSafeguard15To17: ui.heroicSafeguard15To17,
+      heroicCubePreference: ui.heroicCubePreference,
+      heroicFlameType: ui.heroicFlameType,
+      dmt: activeChar.serverMode === 'heroic' ? ui.dmt : false,
       farmRates: effectiveFarmRates,
-      targetBuild18of18: targetBuild18,
-      sortBy: configPatch.sortBy ?? 'fdPerHour',
+      sortBy:
+        activeChar.serverMode === 'quanah' ? ui.sortByQuanah : ui.sortByHeroic,
     }),
-    [activeChar.serverMode, optimizationMode, configPatch, effectiveFarmRates, targetBuild18],
+    [activeChar.serverMode, ui, effectiveFarmRates],
   );
 
   const report = useMemo(
@@ -155,28 +159,61 @@ export function App() {
   };
 
   const handleAddCharacter = (newChar: CharacterState) => {
-    const exists = workspace.characters.some((c) => c.id === newChar.id);
     persistWorkspace({
       ...workspace,
-      characters: exists
-        ? workspace.characters.map((c) => (c.id === newChar.id ? newChar : c))
-        : [...workspace.characters, newChar],
+      characters: [...workspace.characters, newChar],
       activeCharacterId: newChar.id,
     });
   };
 
   const handleSwitchServerMode = (mode: ServerMode) => {
     const target = workspace.characters.find((c) => c.serverMode === mode);
-    if (target) {
-      persistWorkspace({ ...workspace, activeCharacterId: target.id });
-    }
-    setConfigPatch((prev) => ({
-      ...prev,
-      combatContext: {
-        isBoss: true,
+    persistWorkspace({
+      ...workspace,
+      activeCharacterId: target ? target.id : workspace.activeCharacterId,
+      uiPrefs: {
+        ...ui,
         enemyPdrPct: mode === 'heroic' ? 380 : 300,
+        isBoss: true,
       },
-    }));
+    });
+  };
+
+  const handleUpdateConfigPatch = (patch: Partial<OptimizerConfig>) => {
+    const nextPrefs: { -readonly [K in keyof WorkspaceUiPrefs]?: WorkspaceUiPrefs[K] } = {};
+    if (patch.combatContext) {
+      if (patch.combatContext.isBoss !== undefined) {
+        nextPrefs.isBoss = patch.combatContext.isBoss;
+      }
+      if (patch.combatContext.enemyPdrPct !== undefined) {
+        nextPrefs.enemyPdrPct = patch.combatContext.enemyPdrPct;
+      }
+    }
+    if (patch.sortBy) {
+      if (activeChar.serverMode === 'quanah') {
+        nextPrefs.sortByQuanah = patch.sortBy;
+      } else {
+        nextPrefs.sortByHeroic = patch.sortBy;
+      }
+    }
+    if (patch.sfEvents) {
+      nextPrefs.heroicShiningSf = Boolean(patch.sfEvents.shiningStarForce);
+      nextPrefs.heroicThirtyOff = Boolean(patch.sfEvents.thirtyPctOffCost);
+      nextPrefs.heroicBoomReduction = Boolean(
+        patch.sfEvents.sunnySunday30PctLessBoom,
+      );
+      nextPrefs.heroicFiveTenFifteen = Boolean(patch.sfEvents.fiveTenFifteen);
+    }
+    if (patch.heroicCubePreference !== undefined) {
+      nextPrefs.heroicCubePreference = patch.heroicCubePreference;
+    }
+    if (patch.heroicFlameType !== undefined) {
+      nextPrefs.heroicFlameType = patch.heroicFlameType;
+    }
+    if (patch.dmt !== undefined) {
+      nextPrefs.dmt = patch.dmt;
+    }
+    updateUiPrefs(nextPrefs);
   };
 
   const handleUpdateFarmRates = (rates: FarmRates) => {
@@ -193,62 +230,52 @@ export function App() {
     }
   };
 
+  const setActiveTab = (tab: AppTab) => updateUiPrefs({ activeTab: tab });
+  const cpDiag = report.reconciled.combatPowerEvaluation?.diagnostics;
+
   return (
     <div className="app-shell">
       <TopBar
         characters={workspace.characters}
         activeChar={activeChar}
-        optimizationMode={optimizationMode}
+        optimizationMode={ui.optimizationMode}
+        lastSavedIso={workspace.savedAtIso}
         onSelectCharacter={(id) =>
           persistWorkspace({ ...workspace, activeCharacterId: id })
         }
         onSwitchServerMode={handleSwitchServerMode}
-        onChangeOptimizationMode={setOptimizationMode}
+        onChangeOptimizationMode={(mode) =>
+          updateUiPrefs({ optimizationMode: mode })
+        }
       />
 
       <nav className="nav-bar" aria-label="Primary Sections">
         <div className="nav-tabs">
           <button
-            id="tab-optimizer"
+            id="tab-stats"
             type="button"
-            className={`nav-tab ${activeTab === 'optimizer' ? 'active' : ''}`}
-            onClick={() => setActiveTab('optimizer')}
+            className={`nav-tab ${ui.activeTab === 'stats' ? 'active' : ''}`}
+            onClick={() => setActiveTab('stats')}
           >
-            Upgrade Optimizer
+            1. Stat Window &amp; CP{' '}
+            {cpDiag?.isExactMatch ? '✓' : ''}
           </button>
           <button
             id="tab-gear"
             type="button"
-            className={`nav-tab ${activeTab === 'gear' ? 'active' : ''}`}
+            className={`nav-tab ${ui.activeTab === 'gear' ? 'active' : ''}`}
             onClick={() => setActiveTab('gear')}
           >
-            Gear &amp; Stats ({activeChar.equipped.length})
+            2. Equipment Grid ({activeChar.equipped.length})
           </button>
           <button
-            id="tab-capture"
+            id="tab-optimizer"
             type="button"
-            className={`nav-tab ${activeTab === 'capture' ? 'active' : ''}`}
-            onClick={() => setActiveTab('capture')}
+            className={`nav-tab ${ui.activeTab === 'optimizer' ? 'active' : ''}`}
+            onClick={() => setActiveTab('optimizer')}
           >
-            Stream Capture (CV)
-          </button>
-          {activeChar.serverMode === 'quanah' && (
-            <button
-              id="tab-quanah"
-              type="button"
-              className={`nav-tab ${activeTab === 'quanah' ? 'active' : ''}`}
-              onClick={() => setActiveTab('quanah')}
-            >
-              18/18 &amp; Jewels
-            </button>
-          )}
-          <button
-            id="tab-calculators"
-            type="button"
-            className={`nav-tab ${activeTab === 'calculators' ? 'active' : ''}`}
-            onClick={() => setActiveTab('calculators')}
-          >
-            Probability Lab
+            3. Upgrade Advisor
+            {report.bestTrack ? ` · ★ ${report.bestTrack.label}` : ''}
           </button>
         </div>
       </nav>
@@ -267,19 +294,9 @@ export function App() {
             </button>
           </div>
         )}
-        {activeTab === 'optimizer' && (
-          <OptimizerView
-            charState={activeChar}
-            config={optimizerConfig}
-            report={report}
-            onUpdateChar={handleUpdateChar}
-            onUpdateConfig={(next) => setConfigPatch(next)}
-            onUpdateFarmRates={handleUpdateFarmRates}
-          />
-        )}
 
-        {activeTab === 'gear' && (
-          <GearInspectorView
+        {ui.activeTab === 'stats' && (
+          <StatWindowView
             charState={activeChar}
             reconciled={report.reconciled}
             onUpdateChar={handleUpdateChar}
@@ -287,24 +304,23 @@ export function App() {
           />
         )}
 
-        {activeTab === 'capture' && (
-          <StreamCaptureView
+        {ui.activeTab === 'gear' && (
+          <GearGridView
             charState={activeChar}
+            reconciled={report.reconciled}
             onUpdateChar={handleUpdateChar}
           />
         )}
 
-        {activeTab === 'quanah' && activeChar.serverMode === 'quanah' && (
-          <QuanahToolsView
+        {ui.activeTab === 'optimizer' && (
+          <OptimizerView
             charState={activeChar}
-            targetBuild={targetBuild18}
-            onChangeTargetBuild={setTargetBuild18}
+            config={optimizerConfig}
+            report={report}
             onUpdateChar={handleUpdateChar}
+            onUpdateConfig={handleUpdateConfigPatch}
+            onUpdateFarmRates={handleUpdateFarmRates}
           />
-        )}
-
-        {activeTab === 'calculators' && (
-          <CalculatorsLabView serverMode={activeChar.serverMode} />
         )}
       </main>
     </div>

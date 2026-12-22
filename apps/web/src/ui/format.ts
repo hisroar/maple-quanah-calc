@@ -7,10 +7,6 @@ export function formatCurrency(amount: number, currency: UpgradeCurrency): strin
       return `${Math.round(amount).toLocaleString()} QC`;
     case 'mapae_fragment':
       return `${Math.round(amount).toLocaleString()} Frags`;
-    case 'dust':
-      return `${Math.round(amount).toLocaleString()} Dust`;
-    case 'bytes':
-      return `${Math.round(amount).toLocaleString()} Bytes`;
     case 'meso': {
       if (amount >= 1e9) return `${(amount / 1e9).toFixed(2)}B`;
       if (amount >= 1e6) return `${(amount / 1e6).toFixed(1)}M`;
@@ -22,6 +18,12 @@ export function formatCurrency(amount: number, currency: UpgradeCurrency): strin
 export function formatSignedPct(val: number, decimals = 2): string {
   const sign = val >= 0 ? '+' : '';
   return `${sign}${val.toFixed(decimals)}%`;
+}
+
+export function formatSignedInt(val: number): string {
+  const rounded = Math.round(val);
+  const sign = rounded > 0 ? '+' : '';
+  return `${sign}${rounded.toLocaleString()}`;
 }
 
 export function formatHours(hours: number): string {

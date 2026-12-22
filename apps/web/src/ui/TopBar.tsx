@@ -5,15 +5,23 @@ export interface TopBarProps {
   readonly characters: readonly CharacterState[];
   readonly activeChar: CharacterState;
   readonly optimizationMode: OptimizationMode;
+  readonly lastSavedIso: string;
   readonly onSelectCharacter: (charId: string) => void;
   readonly onSwitchServerMode: (mode: ServerMode) => void;
   readonly onChangeOptimizationMode: (mode: OptimizationMode) => void;
+}
+
+function formatSavedTime(iso: string): string {
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Autosaved';
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 export function TopBar({
   characters,
   activeChar,
   optimizationMode,
+  lastSavedIso,
   onSelectCharacter,
   onSwitchServerMode,
   onChangeOptimizationMode,
@@ -22,10 +30,10 @@ export function TopBar({
     <header className="topbar">
       <div className="topbar-inner">
         <div className="brand-group">
-          <h1 className="brand-title">MapleStory Progression Optimizer</h1>
+          <h1 className="brand-title">MapleStory Gear Progression</h1>
           <span className="brand-subtitle">
             {activeChar.serverMode === 'quanah'
-              ? 'Event World: Quanah (v.272)'
+              ? 'Quanah (v.273 · No SSF)'
               : 'GMS Heroic (Reboot)'}
           </span>
         </div>
@@ -38,7 +46,7 @@ export function TopBar({
               className={`seg-btn ${activeChar.serverMode === 'quanah' ? 'active' : ''}`}
               onClick={() => onSwitchServerMode('quanah')}
             >
-              Quanah · Erel Light
+              Quanah (QC)
             </button>
             <button
               id="mode-heroic"
@@ -46,7 +54,7 @@ export function TopBar({
               className={`seg-btn ${activeChar.serverMode === 'heroic' ? 'active' : ''}`}
               onClick={() => onSwitchServerMode('heroic')}
             >
-              GMS Heroic · Angelic Buster
+              Heroic (Meso)
             </button>
           </div>
 
@@ -59,7 +67,7 @@ export function TopBar({
           >
             {characters.map((c) => (
               <option key={c.id} value={c.id}>
-                {c.name} ({c.serverMode === 'quanah' ? 'Quanah' : 'Heroic'})
+                {c.name}
               </option>
             ))}
           </select>
@@ -71,30 +79,36 @@ export function TopBar({
                 type="button"
                 className={`seg-btn ${optimizationMode === 'in_quanah' ? 'active' : ''}`}
                 onClick={() => onChangeOptimizationMode('in_quanah')}
+                title="Optimize for maximum combat power inside Quanah"
               >
-                Mode A: In-Quanah
+                In-Quanah
               </button>
               <button
                 id="opt-mode-post_leap"
                 type="button"
                 className={`seg-btn ${optimizationMode === 'post_leap' ? 'active' : ''}`}
                 onClick={() => onChangeOptimizationMode('post_leap')}
+                title="Only value permanent items that transfer on World Leap"
               >
-                Mode B: Post-Leap
+                Post-Leap
               </button>
               <button
                 id="opt-mode-hybrid"
                 type="button"
                 className={`seg-btn ${optimizationMode === 'hybrid' ? 'active' : ''}`}
                 onClick={() => onChangeOptimizationMode('hybrid')}
+                title="50/50 blend of In-Quanah and Post-Leap value"
               >
-                Mode C: Hybrid
+                Hybrid
               </button>
             </div>
           )}
 
-          <span className="badge badge-emerald" title="100% browser-local passive parsing; zero game process or network hooks">
-            Passive Local Mode · Zero Ban Risk
+          <span
+            className="badge badge-emerald mono"
+            title="All changes autosave immediately to localStorage + IndexedDB"
+          >
+            ✓ Saved {formatSavedTime(lastSavedIso)}
           </span>
         </div>
       </div>

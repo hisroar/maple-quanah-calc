@@ -340,8 +340,12 @@ export function computeStatEquivalences(
 
   // Scale small units up to 10/100 where helpful for floating-point stability
   const primaryScaleProbe = primaryStat === 'HP' ? 100 : 10;
+  const secondaryStat = profile.secondaryStats[0];
   const fdPctPer1ScaledPrimaryStat =
     gainFor({ scaledStat: { [primaryStat]: primaryScaleProbe } }) / primaryScaleProbe;
+  const fdPctPer1ScaledSecondaryStat = secondaryStat
+    ? gainFor({ scaledStat: { [secondaryStat]: 10 } }) / 10
+    : 0;
   const fdPctPer1UnaffectedPrimaryStat =
     gainFor({ unaffectedStat: { [primaryStat]: primaryScaleProbe } }) / primaryScaleProbe;
   const fdPctPer1PctPrimaryStat = gainFor({ statPct: { [primaryStat]: 1 } });
@@ -364,6 +368,7 @@ export function computeStatEquivalences(
   return {
     primaryStat,
     fdPctPer1ScaledPrimaryStat,
+    fdPctPer1ScaledSecondaryStat,
     fdPctPer1UnaffectedPrimaryStat,
     fdPctPer1PctPrimaryStat,
     fdPctPer1PctAllStat,
@@ -373,6 +378,7 @@ export function computeStatEquivalences(
     fdPctPer1PctCritDamage,
     fdPctPer30PctIedSource,
     fdPctPer1SecCdrHat,
+    secondaryStatInScaledPrimaryStat: toPrimaryEq(fdPctPer1ScaledSecondaryStat),
     attackInScaledPrimaryStat: toPrimaryEq(fdPctPer1Attack),
     pctAttackInScaledPrimaryStat: toPrimaryEq(fdPctPer1PctAttack),
     pctPrimaryStatInScaledPrimaryStat: toPrimaryEq(fdPctPer1PctPrimaryStat),

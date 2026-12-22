@@ -33,11 +33,18 @@ export function getMapaeFragmentSfCost(star: number): number {
   return MAPAE_FRAGMENT_COSTS[star] ?? 8;
 }
 
+/**
+ * Post-v.273 (Dec 16, 2026) Quanah Star Force step parameters:
+ * - Sunny Sunday / Shining Star Force (30% boom reduction, 30% off cost, 5/10/15)
+ *   are REMOVED from Event World: Quanah and never apply.
+ * - Permanently baked-in v.271 Star Catching (1.05×) and v.269 Enhancement Modes
+ *   Lv. 1–4 at 15–21★ remain active.
+ */
 function buildQuanahStep(
   baseCost: number,
   star: number,
   mode: EnhancementMode,
-  events: StarForceEventFlags = {},
+  _events: StarForceEventFlags = {},
   safeguard = false,
 ): StarForceStepParams {
   const baseRow = STARFORCE_BASE_RATES_V271[star];
@@ -61,19 +68,7 @@ function buildQuanahStep(
     destroyRate = 0;
   }
 
-  if (events.fiveTenFifteen && (star === 5 || star === 10 || star === 15)) {
-    successRate = 1;
-    destroyRate = 0;
-  }
-
-  if ((events.sunnySunday30PctLessBoom || events.shiningStarForce) && star <= 21) {
-    destroyRate *= 0.7;
-  }
-
-  const baseDiscountMult =
-    events.thirtyPctOffCost || events.shiningStarForce ? 0.7 : 1.0;
-  const effectiveMultiplier = baseDiscountMult + (costMultiplier - 1);
-  const cost = Math.floor(baseCost * effectiveMultiplier);
+  const cost = Math.floor(baseCost * costMultiplier);
   const stayRate = Math.max(0, 1 - successRate - destroyRate);
 
   return {
@@ -87,7 +82,7 @@ function buildQuanahStep(
 
 export const quanahRuleset: EnhancementRuleset = {
   id: 'quanah',
-  label: 'MapleStory Quanah Event World',
+  label: 'MapleStory Quanah Event World (Post-v.273, No SSF)',
   currency: 'quanah_crystal',
   maxStarCap: 30,
   supportsEnhancementModes: true,
@@ -128,7 +123,7 @@ export const quanahRuleset: EnhancementRuleset = {
 
 export const mapaeBadgeRuleset: EnhancementRuleset = {
   id: 'quanah_mapae',
-  label: "Inspector's Mapae (Mapae Fragments)",
+  label: "Inspector's Mapae (Mapae Fragments · No SSF)",
   currency: 'mapae_fragment',
   maxStarCap: 25,
   supportsEnhancementModes: true,

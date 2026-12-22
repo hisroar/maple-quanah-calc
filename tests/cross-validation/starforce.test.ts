@@ -2,6 +2,7 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   getModeSpec,
+  getStarForceStatDelta,
   type EnhancementMode,
 } from '@maple-opt/rate-data';
 import {
@@ -39,6 +40,19 @@ function modesFromArray(
 }
 
 describe('Star Force Cross-Validation (Quanah & GMS Heroic v.269/v.271)', () => {
+  it('matches live Lv.160 21★ Libae Gram (+118 stat, +175 ATT) and Lv.200 22★ armor SF gains', () => {
+    // Verified directly from live in-game Lv.160 21★ Libae's Supercharged Gram (Base 295 ATT):
+    // 0->15★: 40 stat, 111 ATT; 16->21★: 6*13=78 stat, 9+9+10+11+12+13=64 ATT => +118 stat, +175 ATT
+    const libae21 = getStarForceStatDelta(160, 0, 21, 'weapon', 295);
+    assert.equal(libae21.stat, 118);
+    assert.equal(libae21.attack, 175);
+
+    // Lv.200 22★ non-weapon: 40 + 7*15 = 145 stat; 12+13+14+15+16+17+19 = 106 ATT
+    const arcane22 = getStarForceStatDelta(200, 0, 22, 'hat');
+    assert.equal(arcane22.stat, 145);
+    assert.equal(arcane22.attack, 106);
+  });
+
   it('matches GMS v.269/v.271 conditional boom rates at 17★ Mode 1..4', () => {
     const m1 = getModeSpec(17, 1);
     const m2 = getModeSpec(17, 2);

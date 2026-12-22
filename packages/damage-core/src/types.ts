@@ -116,6 +116,7 @@ export interface DamageEvaluation {
 export interface StatEquivalences {
   readonly primaryStat: StatType;
   readonly fdPctPer1ScaledPrimaryStat: number;
+  readonly fdPctPer1ScaledSecondaryStat: number;
   readonly fdPctPer1UnaffectedPrimaryStat: number;
   readonly fdPctPer1PctPrimaryStat: number;
   readonly fdPctPer1PctAllStat: number;
@@ -125,6 +126,7 @@ export interface StatEquivalences {
   readonly fdPctPer1PctCritDamage: number;
   readonly fdPctPer30PctIedSource: number;
   readonly fdPctPer1SecCdrHat: number;
+  readonly secondaryStatInScaledPrimaryStat: number;
   readonly attackInScaledPrimaryStat: number;
   readonly pctAttackInScaledPrimaryStat: number;
   readonly pctPrimaryStatInScaledPrimaryStat: number;
