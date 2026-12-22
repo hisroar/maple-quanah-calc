@@ -202,4 +202,32 @@ describe('Potential Cube Probability Cross-Validation (Post-DEF KMS / Bright / G
       assert.ok(ringPareto[i]!.expectedCost >= ringPareto[i - 1]!.expectedCost);
     }
   });
+
+  it('excludes removed Boss Damage +20% from Unique/Legendary WSE pools and keeps Unique Boss +30% at 5/45', () => {
+    const cfg = quanahRuleset.getCubeConfig('quanah_qc');
+    for (const slot of ['weapon', 'secondary', 'emblem'] as const) {
+      for (const tier of ['unique', 'legendary'] as const) {
+        const boss20 = computePotentialEventProb(
+          slot,
+          tier,
+          160,
+          cfg,
+          (lines) => lines.some((l) => l.statKind === 'bossDmgPct' && l.value === 20),
+        );
+        assert.equal(boss20.hitProbability, 0, `${slot} ${tier} should never roll Boss Damage +20%`);
+      }
+    }
+
+    const uniqWpnBoss30L1 = computePotentialEventProb(
+      'weapon',
+      'unique',
+      160,
+      cfg,
+      (lines) => lines[0].statKind === 'bossDmgPct' && lines[0].value === 30,
+    );
+    assert.ok(
+      Math.abs(uniqWpnBoss30L1.hitProbability - 5 / 45) < 1e-12,
+      `Unique Weapon L1 Boss 30% got ${uniqWpnBoss30L1.hitProbability}, expected ${5 / 45}`,
+    );
+  });
 });

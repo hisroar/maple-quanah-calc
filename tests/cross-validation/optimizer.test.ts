@@ -275,4 +275,33 @@ describe('Optimizer Integration Tests (Quanah Badger1 & Heroic Angelic Buster)',
     const dropReport = evaluateDropMesoProgression(mixedChar, quanahCfg);
     assert.equal(dropReport.currentDropPct, 20);
   });
+
+  it('ignores Critical Rate lines on WSE potentials even when unbuffed critRatePct < 100 and never recommends Boss +20%', () => {
+    // EREL_QUANAH_PRESET has unbuffed statWindow.critRatePct = 86
+    assert.equal(EREL_QUANAH_PRESET.statWindow?.critRatePct, 86);
+    const rep = enumerateUpgradeCandidates(EREL_QUANAH_PRESET, quanahCfg);
+    const wsePots = rep.candidates.filter(
+      (c) =>
+        c.system === 'potential' &&
+        (c.slot === 'weapon' || c.slot === 'secondary' || c.slot === 'emblem'),
+    );
+    assert.ok(wsePots.length > 0);
+    for (const c of wsePots) {
+      assert.equal(
+        c.detail.includes('Critical Rate'),
+        false,
+        `WSE potential should never recommend Critical Rate: ${c.itemName} -> ${c.detail}`,
+      );
+      assert.equal(
+        c.detail.includes('Boss Damage +20%'),
+        false,
+        `WSE potential should never recommend removed Boss Damage +20%: ${c.itemName} -> ${c.detail}`,
+      );
+      assert.equal(
+        c.detail.includes('LUK +') || c.detail.includes('INT +') || c.detail.includes('Magic ATT'),
+        false,
+        `STR/ATT class WSE potential should mask dead off-stat lines as Any: ${c.itemName} -> ${c.detail}`,
+      );
+    }
+  });
 });

@@ -171,9 +171,9 @@ export function getPotentialLinePool(
         { id: 'uniq_all', label: `All Stats +${all}%`, tier, statKind: 'allStatPct', value: all, weight: 4 },
       ];
       if (!isEmblem) {
+        // Post-revamp (KMST 1.2.126 / GMS On Air): Unique Boss Damage +20% removed; weight folded into Boss +30%.
         lines.push(
-          { id: 'uniq_boss_30', label: 'Boss Damage +30%', tier, statKind: 'bossDmgPct', value: 30, weight: 2, duplicateGroup: 'bossDmg' },
-          { id: 'uniq_boss_20', label: 'Boss Damage +20%', tier, statKind: 'bossDmgPct', value: 20, weight: 3, duplicateGroup: 'bossDmg' },
+          { id: 'uniq_boss_30', label: 'Boss Damage +30%', tier, statKind: 'bossDmgPct', value: 30, weight: 5, duplicateGroup: 'bossDmg' },
         );
       }
       if (isSecondary) {

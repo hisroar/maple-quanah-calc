@@ -181,7 +181,8 @@ function buildPotentialLineDelta(
           : { removeIedSources: [line.value] }
         : {};
     case 'critRatePct':
-      return { critRatePct: v };
+      // Players cap 100% Crit Rate via Hyper Stats, Legion, Links, and DSE—never via WSE Potential lines.
+      return {};
     case 'critDmgPct':
       return { critDamagePct: v };
     case 'cdrSec':
@@ -200,7 +201,6 @@ function combinePotentialTripleDelta(
   let attackPct = 0;
   let bossDamagePct = 0;
   let damagePct = 0;
-  let critRatePct = 0;
   let critDamagePct = 0;
   let cdrHatSec = 0;
   const addIedSources: number[] = [];
@@ -241,7 +241,7 @@ function combinePotentialTripleDelta(
         if (line.value > 0) addIedSources.push(line.value);
         break;
       case 'critRatePct':
-        critRatePct += line.value;
+        // Ignored for Potential DPS optimization (capped outside Potential lines).
         break;
       case 'critDmgPct':
         critDamagePct += line.value;
@@ -260,7 +260,6 @@ function combinePotentialTripleDelta(
     attackPct,
     bossDamagePct,
     damagePct,
-    critRatePct,
     critDamagePct,
     cdrHatSec,
     addIedSources,
@@ -967,14 +966,63 @@ export function enumerateUpgradeCandidates(
         soulRingOrForceShield: profile.isSoulRingOrForceShield && item.slot === 'secondary',
       };
 
+      const isUsefulPotentialLine = (line: PotentialOption): boolean => {
+        if (line.value <= 0) return false;
+        switch (line.statKind) {
+          case 'attPct':
+            return profile.attackType === 'ATT';
+          case 'mattPct':
+            return profile.attackType === 'MATT';
+          case 'bossDmgPct':
+            return evalCtx.isBoss !== false;
+          case 'dmgPct':
+          case 'critDmgPct':
+          case 'cdrSec':
+          case 'allStatPct':
+            return true;
+          case 'iedPct':
+            return (evalCtx.enemyPdrPct ?? 300) > 0;
+          case 'strPct':
+            return profile.primaryStats.includes('STR') || profile.secondaryStats.includes('STR');
+          case 'dexPct':
+            return profile.primaryStats.includes('DEX') || profile.secondaryStats.includes('DEX');
+          case 'intPct':
+            return profile.primaryStats.includes('INT') || profile.secondaryStats.includes('INT');
+          case 'lukPct':
+            return profile.primaryStats.includes('LUK') || profile.secondaryStats.includes('LUK');
+          case 'hpPct':
+            return profile.primaryStats.includes('HP') || profile.secondaryStats.includes('HP');
+          default:
+            return false;
+        }
+      };
+
+      const formatCleanPotentialLines = (
+        lines: readonly [PotentialOption, PotentialOption, PotentialOption],
+      ): string => {
+        const useful: string[] = [];
+        let anyCount = 0;
+        for (const l of lines) {
+          if (isUsefulPotentialLine(l)) {
+            useful.push(l.label ?? `${l.statKind}+${l.value}`);
+          } else {
+            anyCount += 1;
+          }
+        }
+        const parts = [...useful, ...Array.from({ length: anyCount }, () => 'Any')];
+        return parts.join(' / ');
+      };
+
       const bestFrontierByBucket = new Map<
         number,
         {
           readonly fdGainPct: number;
+          readonly thresholdGainPct: number;
           readonly expectedRolls: number;
           readonly expectedCost: number;
           readonly cubeType: CubeType;
-          readonly lines: readonly [PotentialOption, PotentialOption, PotentialOption];
+          readonly modalLines: readonly [PotentialOption, PotentialOption, PotentialOption];
+          readonly applyLines: readonly [PotentialOption, PotentialOption, PotentialOption];
         }
       >();
 
@@ -990,11 +1038,16 @@ export function enumerateUpgradeCandidates(
           poolOpts,
         );
 
-        const evalBuckets: Array<{
-          gain: number;
-          prob: number;
-          lines: readonly [PotentialOption, PotentialOption, PotentialOption];
-        }> = [];
+        // Group tied-gain triples so cumulative tail probability never slices through equal-gain outcomes
+        const groupedByGain = new Map<
+          number,
+          {
+            gain: number;
+            prob: number;
+            bestProb: number;
+            lines: readonly [PotentialOption, PotentialOption, PotentialOption];
+          }
+        >();
 
         for (const entry of buckets) {
           let gain = gainByTripleKey.get(entry.key);
@@ -1006,10 +1059,32 @@ export function enumerateUpgradeCandidates(
             gainByTripleKey.set(entry.key, gain);
           }
           if (gain > 0.05) {
-            evalBuckets.push({ gain, prob: entry.prob, lines: entry.lines });
+            const gKey = Math.round(gain * 1000);
+            const prev = groupedByGain.get(gKey);
+            if (prev) {
+              prev.prob += entry.prob;
+              if (entry.prob > prev.bestProb) {
+                prev.bestProb = entry.prob;
+                prev.lines = entry.lines;
+              }
+            } else {
+              groupedByGain.set(gKey, {
+                gain,
+                prob: entry.prob,
+                bestProb: entry.prob,
+                lines: entry.lines,
+              });
+            }
           }
         }
 
+        const rawPositiveBuckets = [...groupedByGain.values()];
+        const minThreshold =
+          item.potentialTier === targetTier &&
+          rawPositiveBuckets.some((b) => b.gain >= 0.25)
+            ? 0.25
+            : 0.05;
+        const evalBuckets = rawPositiveBuckets.filter((b) => b.gain >= minThreshold);
         evalBuckets.sort((a, b) => b.gain - a.gain);
 
         const currentCubeTierUp =
@@ -1021,30 +1096,55 @@ export function enumerateUpgradeCandidates(
             : { expectedRolls: 0, expectedCost: 0 };
 
         let cumProb = 0;
+        let cumWeightedGain = 0;
+        let modalBucket: (typeof evalBuckets)[number] | null = null;
         const points: Array<{
           fdGainPct: number;
+          thresholdGainPct: number;
           expectedRolls: number;
           expectedCost: number;
-          lines: readonly [PotentialOption, PotentialOption, PotentialOption];
+          modalLines: readonly [PotentialOption, PotentialOption, PotentialOption];
+          applyLines: readonly [PotentialOption, PotentialOption, PotentialOption];
         }> = [];
-        for (const b of evalBuckets) {
+        for (let i = 0; i < evalBuckets.length; i++) {
+          const b = evalBuckets[i]!;
           cumProb += b.prob;
+          cumWeightedGain += b.prob * b.gain;
+          if (!modalBucket || b.prob > modalBucket.prob) {
+            modalBucket = b;
+          }
+          const expectedGain = cumWeightedGain / cumProb;
           const rollCount = 1 / cumProb + currentCubeTierUp.expectedRolls;
           const totalCost = rollCount * cfg.costPerRoll;
+
+          // Pick representative triple in the stopping region whose gain is closest to expectedGain
+          let bestRep = b;
+          let bestDiff = Math.abs(b.gain - expectedGain);
+          for (let j = 0; j <= i; j++) {
+            const cand = evalBuckets[j]!;
+            const diff = Math.abs(cand.gain - expectedGain);
+            if (diff < bestDiff - 1e-6 || (Math.abs(diff - bestDiff) <= 1e-6 && cand.prob > bestRep.prob)) {
+              bestRep = cand;
+              bestDiff = diff;
+            }
+          }
+
           points.push({
-            fdGainPct: b.gain,
+            fdGainPct: expectedGain,
+            thresholdGainPct: b.gain,
             expectedRolls: rollCount,
             expectedCost: totalCost,
-            lines: b.lines,
+            modalLines: modalBucket.lines,
+            applyLines: bestRep.lines,
           });
         }
         points.reverse();
 
-        let maxGain = -Infinity;
+        let maxThreshold = -Infinity;
         for (const pt of points) {
-          if (pt.fdGainPct > maxGain + 0.05) {
-            maxGain = pt.fdGainPct;
-            const key = Math.round(pt.fdGainPct * 10);
+          if (pt.thresholdGainPct > maxThreshold + 0.05) {
+            maxThreshold = pt.thresholdGainPct;
+            const key = Math.round(pt.thresholdGainPct * 10);
             const prevBest = bestFrontierByBucket.get(key);
             if (!prevBest || pt.expectedCost < prevBest.expectedCost) {
               bestFrontierByBucket.set(key, {
@@ -1057,14 +1157,54 @@ export function enumerateUpgradeCandidates(
       }
 
       const sortedFrontier = [...bestFrontierByBucket.values()].sort(
-        (a, b) => a.fdGainPct - b.fdGainPct,
+        (a, b) => a.thresholdGainPct - b.thresholdGainPct,
       );
       if (sortedFrontier.length > 0) {
-        const pickedIndices = new Set<number>([
-          0,
-          Math.floor(sortedFrontier.length / 2),
-          sortedFrontier.length - 1,
-        ]);
+        // Maximize guaranteed threshold FD% per unit cost so stopping rules never collapse to tiny noise rolls
+        let bestEffIdx = 0;
+        let bestEffRatio = -1;
+        for (let i = 0; i < sortedFrontier.length; i++) {
+          const pt = sortedFrontier[i]!;
+          const eff = pt.expectedCost > 0 ? pt.thresholdGainPct / pt.expectedCost : 0;
+          if (eff > bestEffRatio) {
+            bestEffRatio = eff;
+            bestEffIdx = i;
+          }
+        }
+        const bestEffPt = sortedFrontier[bestEffIdx]!;
+
+        const pickedIndices = new Set<number>([bestEffIdx]);
+
+        // Optional lower-cost stepping stone (cheaper than bestEff by >=35% with meaningful >=0.5% threshold)
+        let bestBudgetIdx = -1;
+        let bestBudgetEff = -1;
+        for (let i = 0; i < bestEffIdx; i++) {
+          const pt = sortedFrontier[i]!;
+          if (pt.expectedCost < bestEffPt.expectedCost * 0.65 && pt.thresholdGainPct >= 0.5) {
+            const eff = pt.expectedCost > 0 ? pt.thresholdGainPct / pt.expectedCost : 0;
+            if (eff > bestBudgetEff) {
+              bestBudgetEff = eff;
+              bestBudgetIdx = i;
+            }
+          }
+        }
+        if (bestBudgetIdx >= 0) pickedIndices.add(bestBudgetIdx);
+
+        // Optional higher-gain stretch target (>=35% higher threshold than bestEff, highest threshold efficiency)
+        let bestStretchIdx = -1;
+        let bestStretchEff = -1;
+        for (let i = bestEffIdx + 1; i < sortedFrontier.length; i++) {
+          const pt = sortedFrontier[i]!;
+          if (pt.thresholdGainPct >= bestEffPt.thresholdGainPct * 1.35) {
+            const eff = pt.expectedCost > 0 ? pt.thresholdGainPct / pt.expectedCost : 0;
+            if (eff > bestStretchEff) {
+              bestStretchEff = eff;
+              bestStretchIdx = i;
+            }
+          }
+        }
+        if (bestStretchIdx >= 0) pickedIndices.add(bestStretchIdx);
+
         for (const idx of pickedIndices) {
           const pt = sortedFrontier[idx]!;
           const cubeName =
@@ -1074,7 +1214,7 @@ export function enumerateUpgradeCandidates(
                 ? 'Bright Cube'
                 : 'Glowing Cube';
 
-          const newLines: readonly PotentialLineEntry[] = pt.lines.map((l) => ({
+          const newLines: readonly PotentialLineEntry[] = pt.applyLines.map((l) => ({
             statKind: l.statKind,
             value: l.value,
             label: l.label,
@@ -1126,7 +1266,7 @@ export function enumerateUpgradeCandidates(
                 item.potentialTier !== targetTier
                   ? `Potential ${item.potentialTier} → Legendary`
                   : `Reroll Potential`,
-              detail: newLines.map((l) => l.label ?? `${l.statKind}+${l.value}`).join(' / '),
+              detail: `Stop ≥ +${pt.thresholdGainPct.toFixed(1)}% FD · e.g. ${formatCleanPotentialLines(pt.modalLines)}`,
               fdGainPct: pt.fdGainPct,
               currency,
               expectedCost: pt.expectedCost,
