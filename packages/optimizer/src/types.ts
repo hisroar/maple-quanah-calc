@@ -19,7 +19,7 @@ import type {
 
 export type ServerMode = 'quanah' | 'heroic';
 
-export type EquipmentRole = 'damage' | 'drop';
+export type EquipmentRole = 'damage' | 'mobbing' | 'drop';
 
 export type SpareCategory =
   | 'libae'
@@ -241,7 +241,11 @@ export interface BlockedItemNotice {
   readonly itemId: string;
   readonly itemName: string;
   readonly slot: EquipSlot;
-  readonly category: 'hologram_temporary' | 'mapae_badge' | 'special_skill_ring';
+  readonly category:
+    | 'hologram_temporary'
+    | 'mapae_badge'
+    | 'special_skill_ring'
+    | 'mobbing_oz_swap';
   readonly expiresAtIso?: string;
   readonly reason: string;
 }

@@ -6,3 +6,4 @@ export * from './quanah.ts';
 export * from './classes.ts';
 export * from './items.ts';
 export * from './weapons.ts';
+export * from './equipment-catalog.ts';

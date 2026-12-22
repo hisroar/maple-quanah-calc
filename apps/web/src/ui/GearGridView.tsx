@@ -1,11 +1,17 @@
 import { useMemo, useState } from 'react';
 import {
   STARFORCE_PRESET_LABELS,
+  buildCatalogBaseStats,
   classifyEquipmentCapabilities,
+  findMatchingCatalogItem,
   getClassProfile,
+  getEquipmentCatalogForSlot,
   getPotentialLinePool,
   getStarForceStatDelta,
+  resolveCatalogWeaponDefaults,
+  type ClassProfile,
   type EquipSlot,
+  type EquipmentCatalogItem,
   type PotentialOption,
   type PotentialTier,
   type StarForcePresetId,
@@ -30,51 +36,57 @@ export interface GearGridViewProps {
   readonly onUpdateChar: (next: CharacterState) => void;
 }
 
-interface GridCellDef {
+interface GridSlotDef {
   readonly key: string;
+  readonly col: number;
+  readonly row: number;
   readonly slot?: EquipSlot;
   readonly slotIndex?: number;
-  readonly label?: string;
+  readonly label: string;
+  readonly isSpacer?: boolean;
 }
 
-/** Classic MapleStory 5x6 Equipment Inventory grid layout. */
-const MAPLE_EQUIP_GRID: readonly GridCellDef[] = [
-  // Row 1
-  { key: 'ring-0', slot: 'ring', slotIndex: 0, label: 'Ring 1' },
-  { key: 'pocket-0', slot: 'pocket', slotIndex: 0, label: 'Pocket' },
-  { key: 'hat-0', slot: 'hat', slotIndex: 0, label: 'Hat' },
-  { key: 'emblem-0', slot: 'emblem', slotIndex: 0, label: 'Emblem' },
-  { key: 'badge-0', slot: 'badge', slotIndex: 0, label: 'Badge' },
-  // Row 2
-  { key: 'ring-1', slot: 'ring', slotIndex: 1, label: 'Ring 2' },
-  { key: 'pendant-0', slot: 'pendant', slotIndex: 0, label: 'Pendant 1' },
-  { key: 'face-0', slot: 'face', slotIndex: 0, label: 'Face' },
-  { key: 'medal-0', slot: 'medal', slotIndex: 0, label: 'Medal' },
-  { key: 'shoulder-0', slot: 'shoulder', slotIndex: 0, label: 'Shoulder' },
-  // Row 3
-  { key: 'ring-2', slot: 'ring', slotIndex: 2, label: 'Ring 3' },
-  { key: 'pendant-1', slot: 'pendant', slotIndex: 1, label: 'Pendant 2' },
-  { key: 'eye-0', slot: 'eye', slotIndex: 0, label: 'Eye' },
-  { key: 'weapon-0', slot: 'weapon', slotIndex: 0, label: 'Weapon' },
-  { key: 'secondary-0', slot: 'secondary', slotIndex: 0, label: 'Secondary' },
-  // Row 4
-  { key: 'ring-3', slot: 'ring', slotIndex: 3, label: 'Ring 4' },
-  { key: 'belt-0', slot: 'belt', slotIndex: 0, label: 'Belt' },
-  { key: 'top-0', slot: 'top', slotIndex: 0, label: 'Top' },
-  { key: 'earring-0', slot: 'earring', slotIndex: 0, label: 'Earrings' },
-  { key: 'cape-0', slot: 'cape', slotIndex: 0, label: 'Cape' },
-  // Row 5
-  { key: 'spacer-1' },
-  { key: 'spacer-2' },
-  { key: 'bottom-0', slot: 'bottom', slotIndex: 0, label: 'Bottom' },
-  { key: 'gloves-0', slot: 'gloves', slotIndex: 0, label: 'Gloves' },
-  { key: 'heart-0', slot: 'heart', slotIndex: 0, label: 'Heart' },
-  // Row 6
-  { key: 'spacer-3' },
-  { key: 'spacer-4' },
-  { key: 'shoes-0', slot: 'shoes', slotIndex: 0, label: 'Shoes' },
-  { key: 'title-0', slot: 'title', slotIndex: 0, label: 'Title' },
-  { key: 'spacer-5' },
+/**
+ * Authentic MapleStory 7-Column x 6-Row Equipment Inventory layout
+ * matching the in-game Equipment UI (Cols 3-5 Rows 1-4 = Center Character Showcase).
+ */
+const MAPLE_EQUIP_SLOTS: readonly GridSlotDef[] = [
+  // Col 1: Rings 1-4, Belt, Pocket
+  { key: 'ring-0', col: 1, row: 1, slot: 'ring', slotIndex: 0, label: 'Ring 1' },
+  { key: 'ring-1', col: 1, row: 2, slot: 'ring', slotIndex: 1, label: 'Ring 2' },
+  { key: 'ring-2', col: 1, row: 3, slot: 'ring', slotIndex: 2, label: 'Ring 3' },
+  { key: 'ring-3', col: 1, row: 4, slot: 'ring', slotIndex: 3, label: 'Ring 4 / Oz' },
+  { key: 'belt-0', col: 1, row: 5, slot: 'belt', slotIndex: 0, label: 'Belt' },
+  { key: 'pocket-0', col: 1, row: 6, slot: 'pocket', slotIndex: 0, label: 'Pocket' },
+
+  // Col 2: Face, Eye, Earrings, Pendant 1, Pendant 2, Android spacer
+  { key: 'face-0', col: 2, row: 1, slot: 'face', slotIndex: 0, label: 'Face' },
+  { key: 'eye-0', col: 2, row: 2, slot: 'eye', slotIndex: 0, label: 'Eye' },
+  { key: 'earring-0', col: 2, row: 3, slot: 'earring', slotIndex: 0, label: 'Earrings' },
+  { key: 'pendant-0', col: 2, row: 4, slot: 'pendant', slotIndex: 0, label: 'Pendant 1' },
+  { key: 'pendant-1', col: 2, row: 5, slot: 'pendant', slotIndex: 1, label: 'Pendant 2' },
+  { key: 'spacer-android', col: 2, row: 6, label: 'Android', isSpacer: true },
+
+  // Cols 3-5, Row 5: Weapon, Secondary, Emblem
+  { key: 'weapon-0', col: 3, row: 5, slot: 'weapon', slotIndex: 0, label: 'Weapon' },
+  { key: 'secondary-0', col: 4, row: 5, slot: 'secondary', slotIndex: 0, label: 'Secondary' },
+  { key: 'emblem-0', col: 5, row: 5, slot: 'emblem', slotIndex: 0, label: 'Emblem' },
+
+  // Col 6: Hat, Top, Bottom, Shoulder, Spacer, Title
+  { key: 'hat-0', col: 6, row: 1, slot: 'hat', slotIndex: 0, label: 'Hat' },
+  { key: 'top-0', col: 6, row: 2, slot: 'top', slotIndex: 0, label: 'Top' },
+  { key: 'bottom-0', col: 6, row: 3, slot: 'bottom', slotIndex: 0, label: 'Bottom' },
+  { key: 'shoulder-0', col: 6, row: 4, slot: 'shoulder', slotIndex: 0, label: 'Shoulder' },
+  { key: 'spacer-totem', col: 6, row: 5, label: '—', isSpacer: true },
+  { key: 'title-0', col: 6, row: 6, slot: 'title', slotIndex: 0, label: 'Title' },
+
+  // Col 7: Cape, Gloves, Shoes, Badge, Heart, Medal
+  { key: 'cape-0', col: 7, row: 1, slot: 'cape', slotIndex: 0, label: 'Cape' },
+  { key: 'gloves-0', col: 7, row: 2, slot: 'gloves', slotIndex: 0, label: 'Gloves' },
+  { key: 'shoes-0', col: 7, row: 3, slot: 'shoes', slotIndex: 0, label: 'Shoes' },
+  { key: 'badge-0', col: 7, row: 4, slot: 'badge', slotIndex: 0, label: 'Badge' },
+  { key: 'heart-0', col: 7, row: 5, slot: 'heart', slotIndex: 0, label: 'Heart' },
+  { key: 'medal-0', col: 7, row: 6, slot: 'medal', slotIndex: 0, label: 'Medal' },
 ];
 
 const SF_PRESETS: readonly StarForcePresetId[] = [
@@ -115,6 +127,98 @@ function tierLetter(tier: PotentialTier | 'none'): string {
     default:
       return '·';
   }
+}
+
+function resolveItemIconUrl(item: EquipmentItem): string | undefined {
+  const match = findMatchingCatalogItem(item.name, item.slot);
+  if (!match) return undefined;
+  return `${import.meta.env.BASE_URL}icons/${match.id}.png`;
+}
+
+function computeSfStatsForItem(
+  itemLevel: number,
+  stars: number,
+  slot: EquipSlot,
+  baseWeaponAttack: number,
+  profile: ClassProfile,
+): { readonly sfStat: Partial<Record<StatType, number>>; readonly sfAttack: number } {
+  const clamped = Math.max(0, Math.min(30, stars));
+  if (clamped === 0) {
+    return { sfStat: {}, sfAttack: 0 };
+  }
+  const sfDelta = getStarForceStatDelta(
+    itemLevel,
+    0,
+    clamped,
+    slot,
+    baseWeaponAttack,
+  );
+  const sfStat: Partial<Record<StatType, number>> = {};
+  for (const ps of profile.primaryStats) {
+    if (ps !== 'HP') sfStat[ps] = sfDelta.stat;
+  }
+  for (const ss of profile.secondaryStats) {
+    if (ss !== 'HP') sfStat[ss] = sfDelta.stat;
+  }
+  if (sfDelta.hp > 0) sfStat.HP = sfDelta.hp;
+  return { sfStat, sfAttack: sfDelta.attack };
+}
+
+function buildPatchFromCatalog(
+  entry: EquipmentCatalogItem,
+  profile: ClassProfile,
+  existing?: EquipmentItem,
+): Partial<EquipmentItem> {
+  const weaponDefaults = resolveCatalogWeaponDefaults(entry, profile);
+  const baseStat = buildCatalogBaseStats(entry, profile);
+  const effectiveStars = entry.canStarForce
+    ? Math.min(existing?.stars ?? 0, entry.maxStars)
+    : 0;
+  const baseWeaponAttack =
+    entry.slot === 'weapon' ? weaponDefaults.baseAttack : undefined;
+  const sf = computeSfStatsForItem(
+    entry.itemLevel,
+    effectiveStars,
+    entry.slot,
+    baseWeaponAttack ?? weaponDefaults.baseAttack,
+    profile,
+  );
+
+  const keepPotential = entry.canPotential || entry.isMapaeBadge;
+  const nextPotentialTier: PotentialTier | 'none' = keepPotential
+    ? existing && existing.potentialTier !== 'none'
+      ? existing.potentialTier
+      : 'legendary'
+    : 'none';
+
+  return {
+    name: weaponDefaults.name,
+    itemLevel: entry.itemLevel,
+    stars: effectiveStars,
+    maxStars: entry.maxStars,
+    baseStat,
+    sfStat: sf.sfStat,
+    baseAttack: weaponDefaults.baseAttack,
+    sfAttack: sf.sfAttack,
+    baseWeaponAttack,
+    canStarForce: entry.canStarForce,
+    canPotential: entry.canPotential,
+    canFlame: entry.canFlame,
+    isFlameAdvantaged: entry.isFlameAdvantaged,
+    isLibae: Boolean(entry.isLibae),
+    isMapaeBadge: Boolean(entry.isMapaeBadge),
+    isSpecialSkillRing: Boolean(entry.isSpecialSkillRing),
+    isHologram: false,
+    spareCategory: entry.spareCategory,
+    gearRole: entry.defaultRole ?? (existing?.gearRole === 'mobbing' && !entry.isSpecialSkillRing ? 'mobbing' : 'damage'),
+    flameStat: entry.canFlame ? (existing?.flameStat ?? {}) : {},
+    flameAttack: entry.canFlame ? (existing?.flameAttack ?? 0) : 0,
+    flameAllStatPct: entry.canFlame ? existing?.flameAllStatPct : 0,
+    flameBossDmgPct: entry.canFlame && entry.slot === 'weapon' ? existing?.flameBossDmgPct : 0,
+    flameDmgPct: entry.canFlame && entry.slot === 'weapon' ? existing?.flameDmgPct : 0,
+    potentialTier: nextPotentialTier,
+    potentialLines: keepPotential ? (existing?.potentialLines ?? []) : [],
+  };
 }
 
 function computeExactFlameScore(
@@ -187,9 +291,9 @@ function summarizePotentialCompact(
   if (iedCount > 0) parts.push(`${iedCount}L IED`);
   if (critDmg > 0) parts.push(`${critDmg}%CD`);
   if (cdr > 0) parts.push(`-${cdr}s`);
-  if (mainPct + allPct > 0) parts.push(`${mainPct + allPct}% ${primaryStat}`);
-  if (dropPct > 0) parts.push(`${dropPct}%Drop`);
-  if (mesoPct > 0) parts.push(`${mesoPct}%Meso`);
+  if (mainPct + allPct > 0) parts.push(`${mainPct + allPct}%`);
+  if (dropPct > 0) parts.push(`${dropPct}%Dr`);
+  if (mesoPct > 0) parts.push(`${mesoPct}%Ms`);
 
   return parts.join(' ');
 }
@@ -261,18 +365,24 @@ export function GearGridView({
   const secondaryStat = profile.secondaryStats[0] ?? 'DEX';
   const eq = reconciled.equivalences;
 
-  // Map equipped items onto MapleStory's 5x6 Equipment Grid cells
-  const { cellItemMap, overflowItems } = useMemo(() => {
+  // Map equipped items onto authentic MapleStory 7x6 Equipment Inventory cells
+  const { cellItemMap, overflowItems, totalStars, legendaryCount, ringSummary } = useMemo(() => {
     const bySlot = new Map<EquipSlot, EquipmentItem[]>();
+    let starsSum = 0;
+    let legSum = 0;
+
     for (const item of charState.equipped) {
       const arr = bySlot.get(item.slot) ?? [];
       arr.push(item);
       bySlot.set(item.slot, arr);
+      starsSum += item.stars;
+      if (item.potentialTier === 'legendary') legSum += 1;
     }
+
     const cellMap = new Map<string, EquipmentItem>();
     const placedIds = new Set<string>();
 
-    for (const cell of MAPLE_EQUIP_GRID) {
+    for (const cell of MAPLE_EQUIP_SLOTS) {
       if (!cell.slot) continue;
       const list = bySlot.get(cell.slot);
       const item = list?.[cell.slotIndex ?? 0];
@@ -283,8 +393,36 @@ export function GearGridView({
     }
 
     const overflow = charState.equipped.filter((i) => !placedIds.has(i.id));
-    return { cellItemMap: cellMap, overflowItems: overflow };
-  }, [charState.equipped]);
+
+    const rings = bySlot.get('ring') ?? [];
+    const bossStatRings = rings.filter(
+      (r) =>
+        r.gearRole !== 'drop' &&
+        r.gearRole !== 'mobbing' &&
+        !(
+          r.isSpecialSkillRing ??
+          classifyEquipmentCapabilities(r.name, r.slot, {
+            serverMode: charState.serverMode,
+          }).isSpecialSkillRing
+        ),
+    ).length;
+    const hasOzOrMobSwap = rings.some(
+      (r) =>
+        r.gearRole === 'mobbing' ||
+        (r.isSpecialSkillRing ??
+          classifyEquipmentCapabilities(r.name, r.slot, {
+            serverMode: charState.serverMode,
+          }).isSpecialSkillRing),
+    );
+
+    return {
+      cellItemMap: cellMap,
+      overflowItems: overflow,
+      totalStars: starsSum,
+      legendaryCount: legSum,
+      ringSummary: { bossStatRings, hasOzOrMobSwap, totalRings: rings.length },
+    };
+  }, [charState.equipped, charState.serverMode]);
 
   const selectedItem =
     charState.equipped.find((e) => e.id === selectedId) ?? charState.equipped[0];
@@ -296,6 +434,20 @@ export function GearGridView({
         serverMode: charState.serverMode,
       })
     : undefined;
+
+  const slotCatalogOptions = useMemo(() => {
+    if (!selectedItem) return [];
+    return getEquipmentCatalogForSlot(selectedItem.slot, charState.serverMode);
+  }, [selectedItem, charState.serverMode]);
+
+  const matchedCatalogId = useMemo(() => {
+    if (!selectedItem) return '';
+    const match = findMatchingCatalogItem(selectedItem.name, selectedItem.slot);
+    if (!match) return '';
+    return slotCatalogOptions.some((o) => o.id === match.id) ? match.id : '';
+  }, [selectedItem, slotCatalogOptions]);
+
+  const selectedIconUrl = selectedItem ? resolveItemIconUrl(selectedItem) : undefined;
 
   const potentialOptions = useMemo(() => {
     if (!selectedItem) return [];
@@ -317,72 +469,90 @@ export function GearGridView({
     });
   };
 
-  const handleStarsChange = (nextStars: number) => {
+  const handleSelectCatalogPreset = (catalogId: string) => {
+    if (!selectedItem || !catalogId) return;
+    const entry = slotCatalogOptions.find((o) => o.id === catalogId);
+    if (!entry) return;
+    const patch = buildPatchFromCatalog(entry, profile, selectedItem);
+    updateItem(patch);
+  };
+
+  const handleItemLevelChange = (nextLv: number) => {
     if (!selectedItem) return;
-    const clamped = Math.max(0, Math.min(30, nextStars));
-    const sfDelta = getStarForceStatDelta(
-      selectedItem.itemLevel,
-      0,
-      clamped,
+    const clampedLv = Math.max(10, nextLv);
+    const sf = computeSfStatsForItem(
+      clampedLv,
+      selectedItem.stars,
       selectedItem.slot,
       selectedItem.baseWeaponAttack ?? selectedItem.baseAttack,
+      profile,
     );
-    const nextSfStat: Partial<Record<StatType, number>> = {};
-    for (const ps of profile.primaryStats) {
-      if (ps !== 'HP') nextSfStat[ps] = sfDelta.stat;
-    }
-    for (const ss of profile.secondaryStats) {
-      if (ss !== 'HP') nextSfStat[ss] = sfDelta.stat;
-    }
-    if (sfDelta.hp > 0) nextSfStat.HP = sfDelta.hp;
-
     updateItem({
-      stars: clamped,
-      sfStat: nextSfStat,
-      sfAttack: sfDelta.attack,
+      itemLevel: clampedLv,
+      sfStat: sf.sfStat,
+      sfAttack: sf.sfAttack,
     });
   };
 
-  const handleAddItemForSlot = (slot: EquipSlot, label: string) => {
-    const isQuanah = charState.serverMode === 'quanah';
-    const isLibaeSlot =
-      isQuanah &&
-      ['weapon', 'hat', 'top', 'bottom', 'shoes', 'gloves', 'cape', 'shoulder'].includes(
-        slot,
-      );
-    const isBadge = slot === 'badge';
-    const name = isLibaeSlot
-      ? `Libae Supercharged ${label}`
-      : isBadge && isQuanah
-        ? "Inspector's Mapae"
-        : `New ${label}`;
-    const itemLevel = isLibaeSlot || isBadge ? 200 : 160;
-    const caps = classifyEquipmentCapabilities(name, slot, {
-      isMapaeBadge: isBadge && isQuanah,
-      serverMode: charState.serverMode,
-    });
+  const handleStarsChange = (nextStars: number) => {
+    if (!selectedItem) return;
+    const maxCap = selectedItem.maxStars ?? (selectedItem.isLibae ? 30 : 25);
+    const clamped = Math.max(0, Math.min(maxCap, nextStars));
+    const sf = computeSfStatsForItem(
+      selectedItem.itemLevel,
+      clamped,
+      selectedItem.slot,
+      selectedItem.baseWeaponAttack ?? selectedItem.baseAttack,
+      profile,
+    );
 
-    const created: EquipmentItem = {
+    updateItem({
+      stars: clamped,
+      sfStat: sf.sfStat,
+      sfAttack: sf.sfAttack,
+    });
+  };
+
+  const handleAddItemForSlot = (slot: EquipSlot, slotIndex: number, label: string) => {
+    const options = getEquipmentCatalogForSlot(slot, charState.serverMode);
+    let chosen: EquipmentCatalogItem | undefined;
+    if (slot === 'ring' && slotIndex === 3) {
+      // Default 4th ring slot to Ring of Restraint (Oz Ring) so bossing = 3 stat rings + Oz
+      chosen = options.find((o) => o.id === 'ring-oz-restraint') ?? options[0];
+    } else if (charState.serverMode === 'quanah') {
+      chosen =
+        options.find((o) => o.isLibae) ??
+        options.find((o) => o.isMapaeBadge) ??
+        options[0];
+    } else {
+      chosen = options[0];
+    }
+
+    const baseCreated: EquipmentItem = {
       id: `item-${slot}-${Date.now()}`,
-      name,
+      name: `New ${label}`,
       slot,
-      itemLevel,
+      itemLevel: 160,
       stars: 0,
-      baseStat: { [primaryStat]: 30, [secondaryStat]: 30 },
+      baseStat: { [primaryStat]: 10, [secondaryStat]: 10 },
       sfStat: {},
       flameStat: {},
-      baseAttack: slot === 'weapon' ? 353 : 5,
+      baseAttack: 5,
       sfAttack: 0,
       flameAttack: 0,
-      baseWeaponAttack: slot === 'weapon' ? 353 : undefined,
-      isFlameAdvantaged: caps.canFlame,
-      potentialTier: caps.canPotential ? 'legendary' : 'none',
+      isFlameAdvantaged: false,
+      potentialTier: 'legendary',
       potentialLines: [],
-      ownedSpares: isLibaeSlot ? 2 : 0,
-      isLibae: isLibaeSlot,
-      isMapaeBadge: isBadge && isQuanah,
-      spareCategory: caps.recommendedSpareCategory,
+      ownedSpares: chosen?.isLibae ? 2 : 0,
     };
+
+    const created: EquipmentItem = chosen
+      ? {
+          ...baseCreated,
+          ...buildPatchFromCatalog(chosen, profile, baseCreated),
+          ownedSpares: chosen.isLibae ? 2 : 0,
+        }
+      : baseCreated;
 
     onUpdateChar({
       ...charState,
@@ -431,15 +601,15 @@ export function GearGridView({
   const handleExportJson = () => {
     setJsonBuffer(exportCharacterJson(charState));
     setShowJsonPanel(true);
-    setJsonMsg('Exported current character JSON (copy or save as backup).');
+    setJsonMsg('Exported current character JSON (copy or paste gear JSON to import).');
   };
 
   const handleImportJson = () => {
     try {
-      const parsed = importCharacterJson(jsonBuffer);
+      const parsed = importCharacterJson(jsonBuffer, charState);
       onUpdateChar({ ...parsed, id: charState.id });
       setSelectedId(parsed.equipped[0]?.id ?? '');
-      setJsonMsg('✓ Imported character JSON and autosaved.');
+      setJsonMsg('✓ Imported JSON and autosaved.');
     } catch (err) {
       setJsonMsg(`Import failed: ${(err as Error).message}`);
     }
@@ -449,17 +619,22 @@ export function GearGridView({
     ? computeExactFlameScore(selectedItem, primaryStat, profile.secondaryStats, eq)
     : 0;
 
+  const displayedCp =
+    reconciled.combatPowerEvaluation?.combatPower ??
+    charState.statWindow?.observedCombatPower ??
+    0;
+
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
       {/* Two-Pane MapleStory Equipment Studio */}
       <div className="grid-sidebar">
-        {/* Left: MapleStory 5x6 Equipment Grid */}
+        {/* Left: Authentic MapleStory 7x6 Equipment Inventory */}
         <section className="ms-equip-shell">
           <div className="panel-header" style={{ marginBottom: 12 }}>
             <div>
               <h2 className="panel-title">Equipment Inventory</h2>
               <div className="panel-subtitle">
-                At-a-glance loadout · Potential border glow, Gold Stars, Lime Flame Score &amp; Potential summary
+                In-game MapleStory layout · Click any slot to pick a preset item, edit stars, exact flames &amp; potential
               </div>
             </div>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
@@ -484,7 +659,7 @@ export function GearGridView({
                 style={{ width: '100%', resize: 'vertical' }}
                 value={jsonBuffer}
                 onChange={(e) => setJsonBuffer(e.target.value)}
-                placeholder="Paste character JSON here to import..."
+                placeholder="Paste full CharacterState JSON or an equipped items array [...] to import..."
               />
               <div
                 style={{
@@ -513,9 +688,104 @@ export function GearGridView({
           )}
 
           <div className="ms-equip-grid">
-            {MAPLE_EQUIP_GRID.map((cell) => {
-              if (!cell.slot) {
-                return <div key={cell.key} className="ms-equip-spacer" />;
+            {/* Center Character Showcase Panel (Cols 3-5, Rows 1-4) */}
+            <div className="ms-equip-center-panel">
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'center' }}>
+                <span className={`badge ${charState.serverMode === 'quanah' ? 'badge-gold' : 'badge-emerald'}`}>
+                  {charState.serverMode === 'quanah' ? 'QUANAH WORLD' : 'HEROIC WORLD'}
+                </span>
+                <div style={{ fontSize: 15, fontWeight: 700, color: '#f8fafc', marginTop: 2 }}>
+                  {charState.name}
+                </div>
+                <div className="panel-subtitle">
+                  Lv. {charState.level} {profile.name} · {primaryStat} / {profile.attackType}
+                </div>
+              </div>
+
+              <div
+                style={{
+                  width: '100%',
+                  padding: '10px 8px',
+                  borderRadius: 8,
+                  background: 'rgba(15, 23, 42, 0.72)',
+                  border: '1px solid rgba(148, 163, 184, 0.14)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                }}
+              >
+                <div style={{ fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.07em', color: '#93c5fd' }}>
+                  Combat Power
+                </div>
+                <div className="mono" style={{ fontSize: 18, fontWeight: 700, color: '#f8fafc' }}>
+                  {displayedCp > 0 ? displayedCp.toLocaleString() : '—'}
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
+                    gap: 4,
+                    marginTop: 4,
+                    fontSize: 10.5,
+                  }}
+                >
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)', fontSize: 9.5 }}>STARS</div>
+                    <div className="mono" style={{ color: '#fbbf24', fontWeight: 700 }}>
+                      ★{totalStars}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)', fontSize: 9.5 }}>LEGENDARY</div>
+                    <div className="mono" style={{ color: '#4ade80', fontWeight: 700 }}>
+                      {legendaryCount}/{charState.equipped.length}
+                    </div>
+                  </div>
+                  <div>
+                    <div style={{ color: 'var(--ink-muted)', fontSize: 9.5 }}>BOSS RINGS</div>
+                    <div className="mono" style={{ color: '#7dd3fc', fontWeight: 700 }}>
+                      {ringSummary.bossStatRings}
+                      {ringSummary.hasOzOrMobSwap ? '+Oz' : ''}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  justifyContent: 'center',
+                  gap: 6,
+                  fontSize: 10,
+                  color: 'var(--ink-muted)',
+                }}
+              >
+                <span style={{ color: '#4ade80' }}>■ Legendary</span>
+                <span style={{ color: '#facc15' }}>■ Unique</span>
+                <span style={{ color: '#c084fc' }}>■ Epic</span>
+                <span style={{ color: '#a3e635' }}>F: Flame</span>
+              </div>
+            </div>
+
+            {/* Bottom Center Note: Ring 4 / Oz Ring Bossing vs Mobbing */}
+            <div className="ms-equip-bottom-note">
+              <strong style={{ color: '#7dd3fc' }}>Bossing = 3 Stat Rings + Oz Ring · Mobbing = 4 Stat Rings</strong>
+              <span>
+                Set Ring 4 to Ring of Restraint / Continuous, or Role: Mobbing 4th Ring (Oz Swap).
+              </span>
+            </div>
+
+            {/* Individual MapleStory Equipment Slots */}
+            {MAPLE_EQUIP_SLOTS.map((cell) => {
+              const gridStyle = { gridColumn: cell.col, gridRow: cell.row };
+
+              if (cell.isSpacer || !cell.slot) {
+                return (
+                  <div key={cell.key} className="ms-equip-spacer" style={gridStyle}>
+                    <span>{cell.label}</span>
+                  </div>
+                );
               }
 
               const item = cellItemMap.get(cell.key);
@@ -525,7 +795,10 @@ export function GearGridView({
                     key={cell.key}
                     type="button"
                     className="ms-equip-tile empty"
-                    onClick={() => handleAddItemForSlot(cell.slot!, cell.label ?? cell.slot!)}
+                    style={gridStyle}
+                    onClick={() =>
+                      handleAddItemForSlot(cell.slot!, cell.slotIndex ?? 0, cell.label)
+                    }
                     title={`Click to add ${cell.label}`}
                   >
                     <span className="ms-tile-slot">{cell.label}</span>
@@ -548,16 +821,20 @@ export function GearGridView({
                 isHologram: item.isHologram,
                 serverMode: charState.serverMode,
               });
+              const iconUrl = resolveItemIconUrl(item);
+              const isOzRing = item.isSpecialSkillRing ?? caps.isSpecialSkillRing;
 
               return (
                 <button
                   key={cell.key}
                   type="button"
                   className={`ms-equip-tile ${tierClass} ${isSel ? 'selected' : ''}`}
+                  style={gridStyle}
                   onClick={() => setSelectedId(item.id)}
+                  title={`${item.name} (Lv. ${item.itemLevel})`}
                 >
                   <div className="ms-tile-top">
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 3, minWidth: 0 }}>
                       <span className={`ms-tier-pip ${tierClass}`}>
                         {tierLetter(item.potentialTier)}
                       </span>
@@ -572,11 +849,27 @@ export function GearGridView({
                     )}
                   </div>
 
-                  <div className="ms-tile-name">{item.name}</div>
+                  <div className="ms-tile-body">
+                    {iconUrl && (
+                      <div className="ms-tile-icon-wrap">
+                        <img
+                          src={iconUrl}
+                          alt={item.name}
+                          className="ms-tile-icon"
+                          loading="lazy"
+                        />
+                      </div>
+                    )}
+                    <div className="ms-tile-name">{item.name}</div>
+                  </div>
 
                   <div className="ms-tile-pills">
                     {item.isHologram && <span className="ms-pill-tag">HOLO</span>}
                     {item.isMapaeBadge && <span className="ms-pill-tag">MAPAE</span>}
+                    {isOzRing && <span className="ms-pill-oz">OZ</span>}
+                    {item.gearRole === 'mobbing' && (
+                      <span className="ms-pill-oz">MOB 4TH</span>
+                    )}
                     {item.gearRole === 'drop' && <span className="ms-pill-tag">DROP</span>}
                     {caps.canFlame && flameScore > 0 && (
                       <span className="ms-pill-flame">F:{Math.round(flameScore)}</span>
@@ -609,7 +902,7 @@ export function GearGridView({
           )}
         </section>
 
-        {/* Right: Live MapleStory Tooltip Preview + Fast Editor */}
+        {/* Right: Live MapleStory Tooltip Preview + Preset Selector & Fast Editor */}
         <section style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           {selectedItem ? (
             <>
@@ -618,14 +911,32 @@ export function GearGridView({
                 {(selectedCaps?.canStarForce || selectedItem.stars > 0) &&
                   renderStarGroups(
                     selectedItem.stars,
-                    selectedItem.maxStars ?? (selectedItem.isLibae ? 30 : 22),
+                    selectedItem.maxStars ?? (selectedItem.isLibae ? 30 : 25),
                   )}
-                <div className="ms-tooltip-title">{selectedItem.name}</div>
-                <div className={`ms-tooltip-tier tier-${selectedItem.potentialTier}`}>
-                  {selectedItem.potentialTier !== 'none'
-                    ? `(${selectedItem.potentialTier.charAt(0).toUpperCase()}${selectedItem.potentialTier.slice(1)} Item)`
-                    : '(No Potential)'}
-                  {' · '}Lv. {selectedItem.itemLevel} {selectedItem.slot.toUpperCase()}
+                <div className="ms-tooltip-icon-row">
+                  {selectedIconUrl && (
+                    <div className="ms-tooltip-icon-box">
+                      <img
+                        src={selectedIconUrl}
+                        alt={selectedItem.name}
+                        className="ms-tooltip-icon"
+                      />
+                    </div>
+                  )}
+                  <div style={{ textAlign: selectedIconUrl ? 'left' : 'center' }}>
+                    <div className="ms-tooltip-title" style={{ textAlign: selectedIconUrl ? 'left' : 'center' }}>
+                      {selectedItem.name}
+                    </div>
+                    <div
+                      className={`ms-tooltip-tier tier-${selectedItem.potentialTier}`}
+                      style={{ textAlign: selectedIconUrl ? 'left' : 'center' }}
+                    >
+                      {selectedItem.potentialTier !== 'none'
+                        ? `(${selectedItem.potentialTier.charAt(0).toUpperCase()}${selectedItem.potentialTier.slice(1)} Item)`
+                        : '(No Potential)'}
+                      {' · '}Lv. {selectedItem.itemLevel} {selectedItem.slot.toUpperCase()}
+                    </div>
+                  </div>
                 </div>
 
                 <div className="ms-tooltip-divider" />
@@ -651,10 +962,10 @@ export function GearGridView({
                   );
                 })}
 
-                {(selectedItem.baseAttack +
+                {selectedItem.baseAttack +
                   selectedItem.sfAttack +
                   selectedItem.flameAttack >
-                  0) && (
+                  0 && (
                   <div className="ms-tooltip-stat">
                     <span>{profile.attackType === 'MATT' ? 'Magic ATT' : 'Attack Power'}</span>
                     <span>
@@ -739,7 +1050,7 @@ export function GearGridView({
               {/* Fast Structured Editor */}
               <div className="surface-panel" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
                 <div className="panel-header" style={{ marginBottom: 0 }}>
-                  <h3 className="panel-title">Edit Item</h3>
+                  <h3 className="panel-title">Edit {selectedItem.slot.toUpperCase()}</h3>
                   <button
                     type="button"
                     className="btn btn-sm"
@@ -750,9 +1061,33 @@ export function GearGridView({
                   </button>
                 </div>
 
+                {/* Per-Slot Equipment Preset Dropdown */}
+                {slotCatalogOptions.length > 0 && (
+                  <div className="field">
+                    <label htmlFor="edit-gear-preset">
+                      Select Equipment Preset (auto-fills Lv., Base Stats, Flame Tier &amp; SF)
+                    </label>
+                    <select
+                      id="edit-gear-preset"
+                      className="select"
+                      value={matchedCatalogId}
+                      onChange={(e) => handleSelectCatalogPreset(e.target.value)}
+                    >
+                      <option value="">— Custom / Select {selectedItem.slot} preset —</option>
+                      {slotCatalogOptions.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.name} (Lv. {opt.itemLevel}
+                          {opt.quanahOnly ? ' · Quanah Only' : ''}
+                          {opt.isSpecialSkillRing ? ' · Oz Ring' : ''})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
                 {/* Identity & Star Force */}
                 <div className="field-row">
-                  <div className="field" style={{ flex: 1, minWidth: 160 }}>
+                  <div className="field" style={{ flex: 1, minWidth: 150 }}>
                     <label htmlFor="edit-name">Item Name</label>
                     <input
                       id="edit-name"
@@ -776,11 +1111,9 @@ export function GearGridView({
                       id="edit-lv"
                       type="number"
                       className="input mono"
-                      style={{ width: 68 }}
+                      style={{ width: 64 }}
                       value={selectedItem.itemLevel}
-                      onChange={(e) =>
-                        updateItem({ itemLevel: Math.max(10, numVal(e.target.value, 200)) })
-                      }
+                      onChange={(e) => handleItemLevelChange(numVal(e.target.value, 160))}
                     />
                   </div>
                   <div className="field">
@@ -789,9 +1122,9 @@ export function GearGridView({
                       id="edit-stars"
                       type="number"
                       min={0}
-                      max={30}
+                      max={selectedItem.maxStars ?? 30}
                       className="input mono"
-                      style={{ width: 68 }}
+                      style={{ width: 64 }}
                       value={selectedItem.stars}
                       onChange={(e) => handleStarsChange(numVal(e.target.value, 0))}
                     />
@@ -803,12 +1136,97 @@ export function GearGridView({
                       type="number"
                       min={0}
                       className="input mono"
-                      style={{ width: 68 }}
+                      style={{ width: 60 }}
                       value={selectedItem.ownedSpares}
                       onChange={(e) =>
                         updateItem({ ownedSpares: Math.max(0, numVal(e.target.value, 0)) })
                       }
                     />
+                  </div>
+                </div>
+
+                {/* Base Stats & Role / Policy */}
+                <div className="field-row">
+                  <div className="field">
+                    <label htmlFor="edit-base-stat">Base {primaryStat}</label>
+                    <input
+                      id="edit-base-stat"
+                      type="number"
+                      className="input mono"
+                      style={{ width: 76 }}
+                      value={selectedItem.baseStat[primaryStat] ?? 0}
+                      onChange={(e) =>
+                        updateItem({
+                          baseStat: {
+                            ...selectedItem.baseStat,
+                            [primaryStat]: Math.max(0, numVal(e.target.value)),
+                          },
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="edit-base-att">Base {profile.attackType}</label>
+                    <input
+                      id="edit-base-att"
+                      type="number"
+                      className="input mono"
+                      style={{ width: 76 }}
+                      value={
+                        selectedItem.slot === 'weapon'
+                          ? (selectedItem.baseWeaponAttack ?? selectedItem.baseAttack)
+                          : selectedItem.baseAttack
+                      }
+                      onChange={(e) => {
+                        const v = Math.max(0, numVal(e.target.value));
+                        if (selectedItem.slot === 'weapon') {
+                          const sf = computeSfStatsForItem(
+                            selectedItem.itemLevel,
+                            selectedItem.stars,
+                            'weapon',
+                            v,
+                            profile,
+                          );
+                          updateItem({
+                            baseWeaponAttack: v,
+                            baseAttack: v,
+                            sfAttack: sf.sfAttack,
+                          });
+                        } else {
+                          updateItem({ baseAttack: v });
+                        }
+                      }}
+                    />
+                  </div>
+                  {selectedItem.slot === 'weapon' && (
+                    <div className="field">
+                      <label htmlFor="edit-wep-sf-att">SF {profile.attackType}</label>
+                      <input
+                        id="edit-wep-sf-att"
+                        type="number"
+                        className="input mono"
+                        style={{ width: 76 }}
+                        value={selectedItem.sfAttack}
+                        onChange={(e) =>
+                          updateItem({ sfAttack: Math.max(0, numVal(e.target.value)) })
+                        }
+                      />
+                    </div>
+                  )}
+                  <div className="field" style={{ flex: 1, minWidth: 130 }}>
+                    <label htmlFor="edit-role">Role</label>
+                    <select
+                      id="edit-role"
+                      className="select"
+                      value={selectedItem.gearRole ?? 'damage'}
+                      onChange={(e) =>
+                        updateItem({ gearRole: e.target.value as EquipmentRole })
+                      }
+                    >
+                      <option value="damage">Bossing &amp; Mobbing</option>
+                      <option value="mobbing">Mobbing 4th Ring (Oz Swap in Boss)</option>
+                      <option value="drop">Drop / Farm</option>
+                    </select>
                   </div>
                 </div>
 
@@ -851,51 +1269,7 @@ export function GearGridView({
                       ))}
                     </select>
                   </div>
-                  <div className="field">
-                    <label htmlFor="edit-role">Role</label>
-                    <select
-                      id="edit-role"
-                      className="select"
-                      value={selectedItem.gearRole ?? 'damage'}
-                      onChange={(e) =>
-                        updateItem({ gearRole: e.target.value as EquipmentRole })
-                      }
-                    >
-                      <option value="damage">Bossing</option>
-                      <option value="drop">Drop / Farm</option>
-                    </select>
-                  </div>
                 </div>
-
-                {selectedItem.slot === 'weapon' && (
-                  <div className="field-row">
-                    <div className="field">
-                      <label htmlFor="edit-wep-base-att">Weapon Base {profile.attackType}</label>
-                      <input
-                        id="edit-wep-base-att"
-                        type="number"
-                        className="input mono input-num"
-                        value={selectedItem.baseWeaponAttack ?? selectedItem.baseAttack}
-                        onChange={(e) => {
-                          const v = Math.max(0, numVal(e.target.value));
-                          updateItem({ baseWeaponAttack: v, baseAttack: v });
-                        }}
-                      />
-                    </div>
-                    <div className="field">
-                      <label htmlFor="edit-wep-sf-att">Weapon SF {profile.attackType}</label>
-                      <input
-                        id="edit-wep-sf-att"
-                        type="number"
-                        className="input mono input-num"
-                        value={selectedItem.sfAttack}
-                        onChange={(e) =>
-                          updateItem({ sfAttack: Math.max(0, numVal(e.target.value)) })
-                        }
-                      />
-                    </div>
-                  </div>
-                )}
 
                 {/* Exact Flame Lines Section */}
                 {selectedCaps?.canFlame && (
@@ -1029,7 +1403,9 @@ export function GearGridView({
                 )}
 
                 {/* Potential Tier & 3 Slot-Filtered Line Pickers */}
-                {(selectedCaps?.canPotential || selectedItem.potentialTier !== 'none') && (
+                {(selectedCaps?.canPotential ||
+                  selectedItem.isMapaeBadge ||
+                  selectedItem.potentialTier !== 'none') && (
                   <>
                     <div className="divider" style={{ margin: '4px 0' }} />
                     <div

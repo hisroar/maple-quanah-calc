@@ -1,0 +1,138 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  EQUIPMENT_CATALOG,
+  buildCatalogBaseStats,
+  findMatchingCatalogItem,
+  getClassProfile,
+  getEquipmentCatalogForSlot,
+  resolveCatalogWeaponDefaults,
+} from '@maple-opt/rate-data';
+import {
+  DEFAULT_QUANAH_FARM_RATES,
+  EREL_QUANAH_PRESET,
+  enumerateUpgradeCandidates,
+} from '@maple-opt/optimizer';
+
+test('All Libae Supercharged catalog and preset items are Lv. 160 and Quanah-only', () => {
+  const libaeItems = EQUIPMENT_CATALOG.filter((item) => item.isLibae);
+  assert.equal(libaeItems.length, 8, 'Expected 8 Libae slots (weapon + 7 armor)');
+
+  for (const item of libaeItems) {
+    assert.equal(item.itemLevel, 160, `${item.name} must be Lv. 160`);
+    assert.equal(item.quanahOnly, true, `${item.name} must be Quanah-only`);
+    assert.equal(item.maxStars, 30);
+    assert.equal(item.spareCategory, 'libae');
+  }
+
+  // Heroic mode must exclude Quanah-only items
+  const heroicHats = getEquipmentCatalogForSlot('hat', 'heroic');
+  assert.equal(heroicHats.some((h) => h.isLibae), false);
+  const quanahHats = getEquipmentCatalogForSlot('hat', 'quanah');
+  assert.equal(quanahHats.some((h) => h.isLibae), true);
+
+  // EREL_QUANAH_PRESET Libae pieces must all be Lv. 160
+  const presetLibae = EREL_QUANAH_PRESET.equipped.filter((e) => e.isLibae);
+  assert.ok(presetLibae.length >= 7);
+  for (const item of presetLibae) {
+    assert.equal(item.itemLevel, 160, `Preset ${item.name} must be Lv. 160`);
+  }
+});
+
+test('Equipment catalog contains all requested gear across slots with accurate stats', () => {
+  const byId = new Map(EQUIPMENT_CATALOG.map((item) => [item.id, item]));
+
+  // Verify newly added / user-requested items
+  assert.equal(byId.get('pendant-superior-gollux')?.itemLevel, 150);
+  assert.equal(byId.get('belt-superior-gollux')?.itemLevel, 150);
+  assert.equal(byId.get('belt-dreamy')?.itemLevel, 200);
+  assert.equal(byId.get('pocket-spellbook-red')?.fixedBaseStat?.STR, 20);
+  assert.equal(byId.get('pocket-spellbook-blue')?.fixedBaseStat?.INT, 20);
+  assert.equal(byId.get('pocket-spellbook-green')?.fixedBaseStat?.DEX, 20);
+  assert.equal(byId.get('pocket-spellbook-yellow')?.fixedBaseStat?.LUK, 20);
+  assert.equal(byId.get('secondary-astra-3')?.itemLevel, 200);
+  assert.equal(byId.get('secondary-astra-3')?.canStarForce, true);
+  assert.equal(byId.get('heart-fairy')?.itemLevel, 100);
+  assert.equal(byId.get('heart-fairy')?.maxStars, 8);
+  assert.equal(byId.get('heart-plasma')?.itemLevel, 130);
+  assert.equal(byId.get('heart-plasma')?.maxStars, 20);
+  assert.equal(byId.get('heart-total-control')?.itemLevel, 200);
+  assert.equal(byId.get('badge-mapae')?.quanahOnly, true);
+
+  // Alias & class-aware defaults
+  assert.equal(findMatchingCatalogItem('Eternal Terror', 'ring')?.id, 'ring-endless-terror');
+  assert.equal(
+    findMatchingCatalogItem("Libae's Supercharged Gram", 'weapon')?.id,
+    'weapon-libae',
+  );
+  assert.equal(findMatchingCatalogItem('[Hologram] Berserked', 'face')?.id, 'face-berserked');
+
+  const erel = getClassProfile('erel_light');
+  const libaeWep = byId.get('weapon-libae')!;
+  const resolved = resolveCatalogWeaponDefaults(libaeWep, erel);
+  assert.equal(resolved.name, "Libae's Supercharged Gram");
+  assert.equal(resolved.baseAttack, 295);
+  assert.deepEqual(buildCatalogBaseStats(libaeWep, erel), { STR: 100, DEX: 100 });
+});
+
+test('Mobbing 4th ring (Oz Ring swap) is skipped in Bossing mode and included in Mobbing mode', () => {
+  const mobRing = {
+    id: 'test-mob-ring-4',
+    name: "Kanna's Treasure",
+    slot: 'ring' as const,
+    itemLevel: 140,
+    stars: 17,
+    maxStars: 25,
+    baseStat: { STR: 5, DEX: 5, INT: 5, LUK: 5 },
+    sfStat: { STR: 58, DEX: 58 },
+    flameStat: {},
+    baseAttack: 1,
+    sfAttack: 17,
+    flameAttack: 0,
+    isFlameAdvantaged: false,
+    potentialTier: 'epic' as const,
+    potentialLines: [{ statKind: 'strPct' as const, value: 6, label: 'STR +6%' }],
+    ownedSpares: 3,
+    gearRole: 'mobbing' as const,
+    spareCategory: 'default' as const,
+  };
+
+  const stateWithMobRing = {
+    ...EREL_QUANAH_PRESET,
+    equipped: [...EREL_QUANAH_PRESET.equipped, mobRing],
+  };
+
+  const bossReport = enumerateUpgradeCandidates(stateWithMobRing, {
+    serverMode: 'quanah',
+    optimizationMode: 'in_quanah',
+    combatContext: { isBoss: true, enemyPdrPct: 300 },
+    farmRates: DEFAULT_QUANAH_FARM_RATES,
+    mcTrials: 100,
+  });
+
+  assert.equal(
+    bossReport.candidates.some((c) => c.itemId === mobRing.id),
+    false,
+    'Mobbing 4th ring should not generate Bossing upgrade candidates',
+  );
+  assert.equal(
+    bossReport.blockedNotices.some(
+      (n) => n.itemId === mobRing.id && n.category === 'mobbing_oz_swap',
+    ),
+    true,
+  );
+
+  const mobReport = enumerateUpgradeCandidates(stateWithMobRing, {
+    serverMode: 'quanah',
+    optimizationMode: 'in_quanah',
+    combatContext: { isBoss: false, enemyPdrPct: 0 },
+    farmRates: DEFAULT_QUANAH_FARM_RATES,
+    mcTrials: 100,
+  });
+
+  assert.equal(
+    mobReport.candidates.some((c) => c.itemId === mobRing.id),
+    true,
+    'Mobbing 4th ring should generate upgrade candidates in Mobbing mode',
+  );
+});

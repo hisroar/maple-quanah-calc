@@ -258,20 +258,48 @@ export function exportCharacterJson(charState: CharacterState): string {
   return JSON.stringify(charState, null, 2);
 }
 
-export function importCharacterJson(rawJson: string): CharacterState {
-  const parsed = JSON.parse(rawJson) as Partial<CharacterState>;
+export function importCharacterJson(
+  rawJson: string,
+  baseChar?: CharacterState,
+): CharacterState {
+  const parsed = JSON.parse(rawJson) as unknown;
+  const fallback = baseChar ?? EREL_QUANAH_PRESET;
+
+  // Support bare array of EquipmentItem[]
+  if (Array.isArray(parsed)) {
+    return sanitizeCharacter({
+      ...fallback,
+      equipped: parsed as CharacterState['equipped'],
+    });
+  }
+
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Invalid JSON format.');
+  }
+
+  const obj = parsed as Partial<CharacterState>;
+  // Support partial gear-only object { equipped: [...] }
+  if (Array.isArray(obj.equipped) && typeof obj.name !== 'string') {
+    return sanitizeCharacter({
+      ...fallback,
+      ...obj,
+      id: fallback.id,
+    } as CharacterState);
+  }
+
   if (
-    !parsed ||
-    typeof parsed.name !== 'string' ||
-    typeof parsed.classId !== 'string' ||
-    !Array.isArray(parsed.equipped) ||
-    (parsed.serverMode !== 'quanah' && parsed.serverMode !== 'heroic')
+    typeof obj.name !== 'string' ||
+    typeof obj.classId !== 'string' ||
+    !Array.isArray(obj.equipped) ||
+    (obj.serverMode !== 'quanah' && obj.serverMode !== 'heroic')
   ) {
-    throw new Error('Invalid character JSON format.');
+    throw new Error(
+      'Invalid JSON: expected a CharacterState object or an equipped items array.',
+    );
   }
   return sanitizeCharacter({
-    ...EREL_QUANAH_PRESET,
-    ...parsed,
-    id: parsed.id ?? `imported-${Date.now()}`,
+    ...fallback,
+    ...obj,
+    id: obj.id ?? `imported-${Date.now()}`,
   } as CharacterState);
 }

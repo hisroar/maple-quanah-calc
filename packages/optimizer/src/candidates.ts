@@ -649,6 +649,17 @@ export function enumerateUpgradeCandidates(
     if (item.gearRole === 'drop') {
       continue;
     }
+    if (item.gearRole === 'mobbing' && config.combatContext.isBoss !== false) {
+      blockedNotices.push({
+        itemId: item.id,
+        itemName: item.name,
+        slot: item.slot,
+        category: 'mobbing_oz_swap',
+        reason:
+          'Marked as Mobbing 4th Ring (swapped for Oz Ring in Bossing). Switch to Mobbing mode to optimize this slot.',
+      });
+      continue;
+    }
 
     const caps = classifyEquipmentCapabilities(item.name, item.slot, {
       isMapaeBadge: item.isMapaeBadge,
