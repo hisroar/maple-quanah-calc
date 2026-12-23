@@ -507,6 +507,18 @@ export const EREL_QUANAH_PRESET: CharacterState = {
     excludedSkillBossDamagePct: 110,
     excludedSkillCritDamagePct: 89,
     cpFinalDamagePct: 45,
+    combatBuffs: {
+      enabled: true,
+      decentSharpEyes: true,
+      guildSkills: false,
+      flatMainStat: 58,
+      flatAttack: 55,
+      attackPct: 0,
+      damagePct: 31,
+      bossDamagePct: 0,
+      critRatePct: 11,
+      critDamagePct: 4,
+    },
   },
 };
 

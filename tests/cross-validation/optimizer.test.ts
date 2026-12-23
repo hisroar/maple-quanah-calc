@@ -304,4 +304,52 @@ describe('Optimizer Integration Tests (Quanah Badger1 & Heroic Angelic Buster)',
       );
     }
   });
+
+  it('applies Combat / Bossing Buffs (DSE, DCO, Erel, Guild Skills) to DPS without changing exact Combat Power', () => {
+    const unbuffedChar = {
+      ...EREL_QUANAH_PRESET,
+      statWindow: {
+        ...EREL_QUANAH_PRESET.statWindow!,
+        combatBuffs: { ...EREL_QUANAH_PRESET.statWindow!.combatBuffs, enabled: false },
+      },
+    };
+    const buffedChar = {
+      ...EREL_QUANAH_PRESET,
+      statWindow: {
+        ...EREL_QUANAH_PRESET.statWindow!,
+        combatBuffs: {
+          enabled: true,
+          decentSharpEyes: true,
+          guildSkills: true,
+          flatMainStat: 58,
+          flatAttack: 55,
+          damagePct: 31,
+          critRatePct: 11,
+          critDamagePct: 4,
+        },
+      },
+    };
+
+    const recUnbuffed = reconcileCharacterState(unbuffedChar, { isBoss: true, enemyPdrPct: 300 });
+    const recBuffedBoss = reconcileCharacterState(buffedChar, { isBoss: true, enemyPdrPct: 300 });
+    const recBuffedMob = reconcileCharacterState(buffedChar, { isBoss: false, enemyPdrPct: 0 });
+
+    // In-game Combat Power never changes from active buffs (DSE/DCO/Erel/Guild Skills)
+    assert.equal(
+      recBuffedBoss.combatPowerEvaluation?.combatPower,
+      recUnbuffed.combatPowerEvaluation?.combatPower,
+    );
+
+    // Bossing snapshot reflects DSE (+10% CR, +8% CD) + Erel/DCO (+11% CR, +4% CD, +31% Dmg) + Guild (+30% Boss/Dmg/CD)
+    assert.equal(recBuffedBoss.snapshot.critRatePct, 86 + 10 + 11);
+    assert.equal(recBuffedBoss.snapshot.critDamagePct, 166.5 + 8 + 4 + 30);
+    assert.equal(recBuffedBoss.snapshot.damagePct, 98.5 + 31 + 30);
+    assert.equal(recBuffedBoss.snapshot.bossDamagePct, 275 + 30);
+
+    // Mobbing mode keeps DSE + Erel self-buffs, excludes Bossing-only Guild Skills
+    assert.equal(recBuffedMob.snapshot.critRatePct, 86 + 10 + 11);
+    assert.equal(recBuffedMob.snapshot.critDamagePct, 166.5 + 8 + 4);
+    assert.equal(recBuffedMob.snapshot.damagePct, 98.5 + 31);
+    assert.equal(recBuffedMob.snapshot.bossDamagePct, 275);
+  });
 });

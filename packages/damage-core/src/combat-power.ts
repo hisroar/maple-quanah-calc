@@ -6,7 +6,86 @@ import {
   type WeaponBowConversionInput,
   type WeaponBowConversionResult,
 } from '@maple-opt/rate-data';
-import type { CharacterSnapshot, StatMap } from './types.ts';
+import { applyStatDelta } from './calculator.ts';
+import type { CharacterSnapshot, StatDelta, StatMap } from './types.ts';
+
+/**
+ * Active/toggle combat buffs (DSE, DCO, class buffs, Guild Skills, consumables).
+ * Applied ONLY to DPS / Upgrade Advisor evaluation; ignored by Combat Power (matching in-game CP).
+ */
+export interface CombatBuffsConfig {
+  /** Master toggle: apply combat/bossing buffs to DPS & Upgrade Advisor. */
+  readonly enabled?: boolean;
+  /** Decent Sharp Eyes: +10% Crit Rate, +8% Crit Damage. */
+  readonly decentSharpEyes?: boolean;
+  /** Noblesse Guild Skills (15/15/15): +30% Boss Damage, +30% Damage, +30% Crit Damage (Bossing only). */
+  readonly guildSkills?: boolean;
+  /** Class / DCO / Active / Consumable buff deltas beyond DSE & Guild Skills. */
+  readonly flatMainStat?: number;
+  readonly flatAttack?: number;
+  readonly attackPct?: number;
+  readonly damagePct?: number;
+  readonly bossDamagePct?: number;
+  readonly critRatePct?: number;
+  readonly critDamagePct?: number;
+  readonly extraIedSources?: readonly number[];
+}
+
+/**
+ * Verified sustained self-buffs for Erel Light (DSE + DCO + Erel active/toggle buffs),
+ * measured directly from live Lv.281 unbuffed vs. buffed Stat Window diffs.
+ */
+export const EREL_SUSTAINED_COMBAT_BUFFS: CombatBuffsConfig = {
+  enabled: true,
+  decentSharpEyes: true,
+  guildSkills: false,
+  flatMainStat: 58,
+  flatAttack: 55,
+  attackPct: 0,
+  damagePct: 31,
+  bossDamagePct: 0,
+  critRatePct: 11,
+  critDamagePct: 4,
+};
+
+export function resolveCombatBuffsDelta(
+  buffs: CombatBuffsConfig | undefined,
+  profile: ClassProfile,
+  options: { readonly isBoss?: boolean } = {},
+): StatDelta {
+  if (!buffs?.enabled) return {};
+
+  const primary = profile.primaryStats[0] ?? 'STR';
+  const isBoss = options.isBoss !== false;
+
+  const flatMain = buffs.flatMainStat ?? 0;
+  const flatAttack = buffs.flatAttack ?? 0;
+  const attackPct = buffs.attackPct ?? 0;
+  const damagePct =
+    (buffs.damagePct ?? 0) + (buffs.guildSkills && isBoss ? 30 : 0);
+  const bossDamagePct =
+    (buffs.bossDamagePct ?? 0) + (buffs.guildSkills && isBoss ? 30 : 0);
+  const critRatePct =
+    (buffs.critRatePct ?? 0) + (buffs.decentSharpEyes ? 10 : 0);
+  const critDamagePct =
+    (buffs.critDamagePct ?? 0) +
+    (buffs.decentSharpEyes ? 8 : 0) +
+    (buffs.guildSkills && isBoss ? 30 : 0);
+
+  return {
+    unaffectedStat: flatMain !== 0 ? { [primary]: flatMain } : undefined,
+    attack: flatAttack !== 0 ? flatAttack : undefined,
+    attackPct: attackPct !== 0 ? attackPct : undefined,
+    damagePct: damagePct !== 0 ? damagePct : undefined,
+    bossDamagePct: bossDamagePct !== 0 ? bossDamagePct : undefined,
+    critRatePct: critRatePct !== 0 ? critRatePct : undefined,
+    critDamagePct: critDamagePct !== 0 ? critDamagePct : undefined,
+    addIedSources:
+      buffs.extraIedSources && buffs.extraIedSources.length > 0
+        ? buffs.extraIedSources
+        : undefined,
+  };
+}
 
 export interface StatWindowInput {
   readonly classId: string;
@@ -92,6 +171,9 @@ export interface StatWindowInput {
   readonly weaponConversion?: WeaponBowConversionInput;
   readonly weaponConstantRatio?: number;
   readonly specialClassCpConstant?: number;
+
+  /** Active/toggle combat buffs (DSE, DCO, class buffs, Guild Skills) applied to DPS/Advisor only. */
+  readonly combatBuffs?: CombatBuffsConfig;
 }
 
 export interface CombatPowerDiagnostics {
@@ -468,6 +550,7 @@ export function computeExactCombatPower(
 export function buildSnapshotFromStatWindow(
   input: StatWindowInput,
   classProfileOverride?: ClassProfile,
+  options: { readonly includeCombatBuffs?: boolean; readonly isBoss?: boolean } = {},
 ): CharacterSnapshot {
   const profile = classProfileOverride ?? getClassProfile(input.classId);
   const allStatPct = Math.max(0, input.allStatPct);
@@ -533,7 +616,7 @@ export function buildSnapshotFromStatWindow(
   const finalDamageSources =
     input.finalDamagePct !== 0 ? [input.finalDamagePct] : [];
 
-  return {
+  const baseSnapshot: CharacterSnapshot = {
     classId: input.classId,
     level: input.level,
     scaledStat: scaledStat as StatMap,
@@ -554,4 +637,13 @@ export function buildSnapshotFromStatWindow(
     includeInnateClassStats: false,
     observedPower: input.observedCombatPower,
   };
+
+  if (options.includeCombatBuffs && input.combatBuffs?.enabled) {
+    const buffDelta = resolveCombatBuffsDelta(input.combatBuffs, profile, {
+      isBoss: options.isBoss,
+    });
+    return applyStatDelta(baseSnapshot, buffDelta);
+  }
+
+  return baseSnapshot;
 }

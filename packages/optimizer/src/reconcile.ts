@@ -149,19 +149,25 @@ export interface SnapshotBuildResult {
   readonly totalComputedCritDmgPct: number;
 }
 
-export function buildCharacterSnapshotParts(state: CharacterState): SnapshotBuildResult {
+export function buildCharacterSnapshotParts(
+  state: CharacterState,
+  context?: CombatContext,
+): SnapshotBuildResult {
   const profile = getClassProfile(state.classId);
   const effectiveSw = resolveEffectiveStatWindow(state);
 
   if (effectiveSw) {
-    const snapshot = buildSnapshotFromStatWindow(effectiveSw, profile);
+    const snapshot = buildSnapshotFromStatWindow(effectiveSw, profile, {
+      includeCombatBuffs: true,
+      isBoss: context?.isBoss,
+    });
     const combatPowerEvaluation = computeExactCombatPower(effectiveSw, profile);
     return {
       snapshot,
       combatPowerEvaluation,
       anchoredToStatWindow: true,
-      totalComputedBossDmgPct: effectiveSw.bossDamagePct,
-      totalComputedCritDmgPct: effectiveSw.critDamagePct,
+      totalComputedBossDmgPct: snapshot.bossDamagePct,
+      totalComputedCritDmgPct: snapshot.critDamagePct,
     };
   }
 
@@ -368,7 +374,7 @@ export function reconcileCharacterState(
   state: CharacterState,
   context: CombatContext = {},
 ): ReconciledCharacter {
-  const parts = buildCharacterSnapshotParts(state);
+  const parts = buildCharacterSnapshotParts(state, context);
   const profile = getClassProfile(state.classId);
   const cpBaseline = computeProxyCp(parts, context);
 

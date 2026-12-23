@@ -5,7 +5,11 @@ import {
   getClassProfile,
   inferBowBaseAttack,
 } from '@maple-opt/rate-data';
-import type { StatWindowInput } from '@maple-opt/damage-core';
+import {
+  EREL_SUSTAINED_COMBAT_BUFFS,
+  type CombatBuffsConfig,
+  type StatWindowInput,
+} from '@maple-opt/damage-core';
 import {
   ANGELIC_BUSTER_HEROIC_PRESET,
   EREL_QUANAH_PRESET,
@@ -81,6 +85,21 @@ export function StatWindowView({
       ...charState,
       statWindow: {
         ...effectiveSw,
+        ...patch,
+      },
+    });
+  };
+
+  const buffs: CombatBuffsConfig = effectiveSw.combatBuffs ?? {
+    enabled: false,
+    decentSharpEyes: true,
+    guildSkills: false,
+  };
+
+  const patchBuffs = (patch: Partial<CombatBuffsConfig>) => {
+    patchSw({
+      combatBuffs: {
+        ...buffs,
         ...patch,
       },
     });
@@ -861,11 +880,213 @@ export function StatWindowView({
             </div>
           </section>
 
+          {/* Combat / Bossing Buffs (Applied to DPS & Upgrade Advisor only; ignored by CP) */}
+          <section className="ms-stat-window-card">
+            <div className="panel-header" style={{ marginBottom: 8 }}>
+              <div>
+                <h2 className="panel-title">Combat / Bossing Buffs (DSE, DCO &amp; Class Buffs)</h2>
+                <div className="panel-subtitle">
+                  Applied to Bossing FD% &amp; Upgrade Advisor — excluded from Combat Power (matching in-game CP).
+                </div>
+              </div>
+              <label className="checkbox-label" style={{ fontWeight: 600 }}>
+                <input
+                  type="checkbox"
+                  checked={Boolean(buffs.enabled)}
+                  onChange={(e) => patchBuffs({ enabled: e.target.checked })}
+                />
+                Apply to Advisor
+              </label>
+            </div>
+
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                alignItems: 'center',
+                gap: 12,
+                marginBottom: 10,
+                opacity: buffs.enabled ? 1 : 0.55,
+              }}
+            >
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={Boolean(buffs.decentSharpEyes)}
+                  onChange={(e) =>
+                    patchBuffs({ enabled: true, decentSharpEyes: e.target.checked })
+                  }
+                />
+                Decent Sharp Eyes (+10% CR, +8% CD)
+              </label>
+              <label className="checkbox-label">
+                <input
+                  type="checkbox"
+                  checked={Boolean(buffs.guildSkills)}
+                  onChange={(e) =>
+                    patchBuffs({ enabled: true, guildSkills: e.target.checked })
+                  }
+                />
+                Guild Skills 15/15/15 (+30% Boss/Dmg/CD)
+              </label>
+              {profile.id === 'erel_light' && (
+                <button
+                  type="button"
+                  className="btn"
+                  style={{ padding: '4px 10px', fontSize: 11.5 }}
+                  onClick={() =>
+                    patchBuffs({
+                      ...EREL_SUSTAINED_COMBAT_BUFFS,
+                      guildSkills: Boolean(buffs.guildSkills),
+                    })
+                  }
+                >
+                  Load Erel DSE + DCO + Self-Buffs
+                </button>
+              )}
+            </div>
+
+            <div
+              className="ms-stat-grid"
+              style={{ opacity: buffs.enabled ? 1 : 0.55 }}
+            >
+              <div className="ms-stat-row">
+                <label htmlFor="buff-main-stat">+{primaryStat} (DCO / Class)</label>
+                <input
+                  id="buff-main-stat"
+                  type="number"
+                  className="input mono"
+                  value={buffs.flatMainStat ?? 0}
+                  onChange={(e) =>
+                    patchBuffs({ enabled: true, flatMainStat: numVal(e.target.value) })
+                  }
+                />
+              </div>
+              <div className="ms-stat-row">
+                <label htmlFor="buff-flat-att">+Base {profile.attackType} (Active)</label>
+                <input
+                  id="buff-flat-att"
+                  type="number"
+                  className="input mono"
+                  value={buffs.flatAttack ?? 0}
+                  onChange={(e) =>
+                    patchBuffs({ enabled: true, flatAttack: numVal(e.target.value) })
+                  }
+                />
+              </div>
+              <div className="ms-stat-row">
+                <label htmlFor="buff-att-pct">+{profile.attackType}% (Active)</label>
+                <input
+                  id="buff-att-pct"
+                  type="number"
+                  step="0.5"
+                  className="input mono"
+                  value={buffs.attackPct ?? 0}
+                  onChange={(e) =>
+                    patchBuffs({ enabled: true, attackPct: numVal(e.target.value) })
+                  }
+                />
+              </div>
+              <div className="ms-stat-row">
+                <label htmlFor="buff-dmg-pct">+Damage % (Active)</label>
+                <input
+                  id="buff-dmg-pct"
+                  type="number"
+                  step="0.5"
+                  className="input mono"
+                  value={buffs.damagePct ?? 0}
+                  onChange={(e) =>
+                    patchBuffs({ enabled: true, damagePct: numVal(e.target.value) })
+                  }
+                />
+              </div>
+              <div className="ms-stat-row">
+                <label htmlFor="buff-boss-pct">+Boss % (Hyper / Pots)</label>
+                <input
+                  id="buff-boss-pct"
+                  type="number"
+                  step="0.5"
+                  className="input mono"
+                  value={buffs.bossDamagePct ?? 0}
+                  onChange={(e) =>
+                    patchBuffs({ enabled: true, bossDamagePct: numVal(e.target.value) })
+                  }
+                />
+              </div>
+              <div className="ms-stat-row">
+                <label htmlFor="buff-cr-pct">+Crit Rate % (Class / DCO)</label>
+                <input
+                  id="buff-cr-pct"
+                  type="number"
+                  step="1"
+                  className="input mono"
+                  value={buffs.critRatePct ?? 0}
+                  onChange={(e) =>
+                    patchBuffs({ enabled: true, critRatePct: numVal(e.target.value) })
+                  }
+                />
+              </div>
+              <div className="ms-stat-row">
+                <label htmlFor="buff-cd-pct">+Crit Dmg % (Class / DCO)</label>
+                <input
+                  id="buff-cd-pct"
+                  type="number"
+                  step="0.5"
+                  className="input mono"
+                  value={buffs.critDamagePct ?? 0}
+                  onChange={(e) =>
+                    patchBuffs({ enabled: true, critDamagePct: numVal(e.target.value) })
+                  }
+                />
+              </div>
+            </div>
+
+            {buffs.enabled && (
+              <div
+                style={{
+                  marginTop: 10,
+                  paddingTop: 8,
+                  borderTop: '1px solid var(--border-subtle)',
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  fontSize: 11.5,
+                }}
+              >
+                <span className="badge badge-blue mono">
+                  Crit Rate: {effectiveSw.critRatePct}% →{' '}
+                  {Math.min(100, Math.round(reconciled.snapshot.critRatePct))}%
+                  {reconciled.snapshot.critRatePct > 100
+                    ? ` (${Math.round(reconciled.snapshot.critRatePct)}%)`
+                    : ''}
+                </span>
+                <span className="badge mono">
+                  Crit Dmg: {effectiveSw.critDamagePct.toFixed(1)}% →{' '}
+                  {reconciled.snapshot.critDamagePct.toFixed(1)}%
+                </span>
+                <span className="badge mono">
+                  Damage: {effectiveSw.damagePct.toFixed(1)}% →{' '}
+                  {reconciled.snapshot.damagePct.toFixed(1)}%
+                </span>
+                <span className="badge mono">
+                  Boss: {effectiveSw.bossDamagePct.toFixed(1)}% →{' '}
+                  {reconciled.snapshot.bossDamagePct.toFixed(1)}%
+                </span>
+                <span className="badge mono">
+                  {profile.attackType}: {effectiveSw.attack.toLocaleString()} →{' '}
+                  {Math.round(reconciled.evaluation.statBreakdown.effectiveAttack).toLocaleString()}
+                </span>
+              </div>
+            )}
+          </section>
+
           {/* Live Stat Equivalences */}
           <section className="ms-stat-window-card">
             <div className="panel-header" style={{ marginBottom: 10 }}>
               <div>
-                <h2 className="panel-title">Live Stat Equivalences (Bossing)</h2>
+                <h2 className="panel-title">
+                  Live Stat Equivalences (Bossing{buffs.enabled ? ' · Buffed' : ''})
+                </h2>
                 <div className="panel-subtitle">
                   Exact marginal value in Flat {primaryStat} (scaled by %Stat) at your current Stat Window.
                 </div>
