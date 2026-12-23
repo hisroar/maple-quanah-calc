@@ -315,26 +315,12 @@ export function StatWindowView({
 
             <div>
               <div className="ms-cp-label" style={{ color: 'var(--ink-secondary)' }}>
-                Max Damage Range Check
+                Computed Max Damage Range (Verify vs In-Game)
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
                 <span className="mono" style={{ fontSize: 16, fontWeight: 600 }}>
                   {cpEval ? cpEval.maxDamageRange.toLocaleString() : '—'}
                 </span>
-                {cpEval?.maxDamageRangeDiff !== undefined && (
-                  <span
-                    className={`badge mono ${
-                      Math.abs(cpEval.maxDamageRangeDiff) /
-                        Math.max(1, effectiveSw.observedMaxDamageRange ?? 1) <
-                      0.0005
-                        ? 'badge-emerald'
-                        : 'badge-gold'
-                    }`}
-                  >
-                    vs {(effectiveSw.observedMaxDamageRange ?? 0).toLocaleString()} (
-                    {formatSignedInt(cpEval.maxDamageRangeDiff)})
-                  </span>
-                )}
               </div>
             </div>
           </div>
@@ -748,21 +734,13 @@ export function StatWindowView({
               />
             </div>
             <div className="ms-stat-row" style={{ gridColumn: '1 / -1' }}>
-              <label htmlFor="sw-range">Observed Max Damage Range (optional verification)</label>
-              <input
-                id="sw-range"
-                type="number"
-                className="input mono"
-                style={{ width: 150 }}
-                value={effectiveSw.observedMaxDamageRange ?? ''}
-                placeholder="Optional check"
-                onChange={(e) =>
-                  patchSw({
-                    observedMaxDamageRange:
-                      e.target.value === '' ? undefined : numVal(e.target.value),
-                  })
-                }
-              />
+              <label>MAX DAMAGE RANGE (computed · verify vs in-game)</label>
+              <span
+                className="mono"
+                style={{ fontSize: 13, fontWeight: 700, color: 'var(--accent-gold)' }}
+              >
+                {cpEval ? cpEval.maxDamageRange.toLocaleString() : '—'}
+              </span>
             </div>
           </div>
         </section>
