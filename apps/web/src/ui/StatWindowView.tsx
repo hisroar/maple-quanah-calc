@@ -5,10 +5,9 @@ import {
   getClassProfile,
   inferBowBaseAttack,
 } from '@maple-opt/rate-data';
-import {
-  EREL_SUSTAINED_COMBAT_BUFFS,
-  type CombatBuffsConfig,
-  type StatWindowInput,
+import type {
+  CombatBuffsConfig,
+  StatWindowInput,
 } from '@maple-opt/damage-core';
 import {
   ANGELIC_BUSTER_HEROIC_PRESET,
@@ -198,8 +197,12 @@ export function StatWindowView({
 
   const buffs: CombatBuffsConfig = effectiveSw.combatBuffs ?? {
     enabled: false,
-    decentSharpEyes: true,
-    guildSkills: false,
+    guildSkills: true,
+    bossRushPotion: true,
+    guildBlessing: true,
+    mvpSuperpower: true,
+    monsterParkPotion: true,
+    echoOfHero: true,
   };
 
   const patchBuffs = (patch: Partial<CombatBuffsConfig>) => {
@@ -211,11 +214,14 @@ export function StatWindowView({
     });
   };
 
-  const isErelSelfBuffActive =
+  const allStandardDopingOn =
     Boolean(buffs.enabled) &&
-    (buffs.damagePct ?? 0) === EREL_SUSTAINED_COMBAT_BUFFS.damagePct &&
-    (buffs.flatAttack ?? 0) === EREL_SUSTAINED_COMBAT_BUFFS.flatAttack &&
-    (buffs.critRatePct ?? 0) === EREL_SUSTAINED_COMBAT_BUFFS.critRatePct;
+    Boolean(buffs.guildSkills) &&
+    Boolean(buffs.bossRushPotion) &&
+    Boolean(buffs.guildBlessing) &&
+    Boolean(buffs.mvpSuperpower) &&
+    Boolean(buffs.monsterParkPotion) &&
+    Boolean(buffs.echoOfHero);
 
   const patchWeaponConv = (
     patch: Partial<NonNullable<StatWindowInput['weaponConversion']>>,
@@ -468,12 +474,12 @@ export function StatWindowView({
             <div>
               <h2 className="panel-title">Direct Input · Stat Window</h2>
               <div className="panel-subtitle">
-                Enter your unbuffed Stat Window &amp; hover tooltip numbers directly (no All Stat % needed).
+                Copy directly from your Stat Window &amp; hover tooltips with DCO, DSE &amp; class buffs ON (no All Stat % needed).
               </div>
             </div>
           </div>
 
-          <div className="field-row" style={{ marginBottom: 14 }}>
+          <div className="field-row" style={{ marginBottom: 12 }}>
             <div className="field" style={{ flex: 1, minWidth: 140 }}>
               <label htmlFor="sw-name">Character Name</label>
               <input
@@ -521,6 +527,25 @@ export function StatWindowView({
                   });
                 }}
               />
+            </div>
+          </div>
+
+          {/* MapleScouter-Style Required Input Conditions */}
+          <div className="scouter-callout">
+            <div>
+              <strong>Common Conditions:</strong> No potions / Guild Skills (use Bossing Doping on right) · Bossing Hyper Stats, Links &amp; Oz Ring equipped ·{' '}
+              <strong>Turn ON Decent Combat Orders (DCO), Decent Sharp Eyes (DSE)</strong> &amp; sustained class buffs/toggles.
+            </div>
+            <div style={{ marginTop: 3 }}>
+              {profile.id === 'erel_light' ? (
+                <>
+                  <strong>Erel Light Condition:</strong> Turn on <strong>DCO → DSE → Erel sustained self-buffs</strong> before reading your Stat Window (leave temporary burst buffs like +36% Boss off). Your in-game Combat Power stays unchanged.
+                </>
+              ) : (
+                <>
+                  <strong>Class Condition ({profile.name}):</strong> Turn on <strong>DCO → DSE → sustained class toggles/self-buffs</strong> (leave temporary burst skills &amp; consumables off).
+                </>
+              )}
             </div>
           </div>
 
@@ -744,40 +769,57 @@ export function StatWindowView({
 
         {/* Right: Buffs (Doping) + Live Equivalences + Collapsible CP Skill Exclusions */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-          {/* 1. Combat / Bossing Buffs */}
+          {/* 1. MapleScouter-Style Bossing Doping (Consumables & Guild Skills) */}
           <section className="ms-stat-window-card">
             <div className="panel-header" style={{ marginBottom: 10 }}>
               <div>
-                <h2 className="panel-title">Combat &amp; Bossing Buffs</h2>
+                <h2 className="panel-title">Bossing Doping (Guild Skills &amp; Consumables)</h2>
                 <div className="panel-subtitle">
-                  Applied to Bossing FD% &amp; Upgrade Advisor — automatically excluded from CP.
+                  Layered onto Bossing FD% &amp; Upgrade Advisor only (CP stays unaffected). Self-buffs (DCO/DSE/class) belong in the Stat Window on the left.
                 </div>
               </div>
-              <label className="checkbox-label" style={{ fontWeight: 600 }}>
-                <input
-                  type="checkbox"
-                  checked={Boolean(buffs.enabled)}
-                  onChange={(e) => patchBuffs({ enabled: e.target.checked })}
-                />
-                Active
-              </label>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() =>
+                    patchBuffs(
+                      allStandardDopingOn
+                        ? {
+                            enabled: false,
+                            guildSkills: false,
+                            bossRushPotion: false,
+                            guildBlessing: false,
+                            mvpSuperpower: false,
+                            monsterParkPotion: false,
+                            echoOfHero: false,
+                          }
+                        : {
+                            enabled: true,
+                            guildSkills: true,
+                            bossRushPotion: true,
+                            guildBlessing: true,
+                            mvpSuperpower: true,
+                            monsterParkPotion: true,
+                            echoOfHero: true,
+                          },
+                    )
+                  }
+                >
+                  {allStandardDopingOn ? 'Clear All' : 'Select All'}
+                </button>
+                <label className="checkbox-label" style={{ fontWeight: 600 }}>
+                  <input
+                    type="checkbox"
+                    checked={Boolean(buffs.enabled)}
+                    onChange={(e) => patchBuffs({ enabled: e.target.checked })}
+                  />
+                  Active
+                </label>
+              </div>
             </div>
 
             <div className="buff-toggle-grid" style={{ opacity: buffs.enabled ? 1 : 0.55 }}>
-              <button
-                type="button"
-                className={`buff-toggle-card ${buffs.enabled && buffs.decentSharpEyes ? 'active' : ''}`}
-                onClick={() =>
-                  patchBuffs({ enabled: true, decentSharpEyes: !buffs.decentSharpEyes })
-                }
-              >
-                <span className="buff-toggle-title">
-                  Decent Sharp Eyes
-                  <span>{buffs.enabled && buffs.decentSharpEyes ? 'ON' : 'OFF'}</span>
-                </span>
-                <span className="buff-toggle-sub">+10% Crit Rate · +8% Crit Dmg</span>
-              </button>
-
               <button
                 type="button"
                 className={`buff-toggle-card ${buffs.enabled && buffs.guildSkills ? 'active' : ''}`}
@@ -790,51 +832,78 @@ export function StatWindowView({
                 <span className="buff-toggle-sub">+30% Boss · +30% Dmg · +30% CD</span>
               </button>
 
-              {profile.id === 'erel_light' && (
-                <button
-                  type="button"
-                  className={`buff-toggle-card ${isErelSelfBuffActive ? 'active' : ''}`}
-                  onClick={() =>
-                    patchBuffs(
-                      isErelSelfBuffActive
-                        ? {
-                            flatMainStat: 0,
-                            flatAttack: 0,
-                            damagePct: 0,
-                            critRatePct: 0,
-                            critDamagePct: 0,
-                          }
-                        : {
-                            ...EREL_SUSTAINED_COMBAT_BUFFS,
-                            guildSkills: Boolean(buffs.guildSkills),
-                          },
-                    )
-                  }
-                >
-                  <span className="buff-toggle-title">
-                    Erel DCO + Self-Buffs
-                    <span>{isErelSelfBuffActive ? 'ON' : 'LOAD'}</span>
-                  </span>
-                  <span className="buff-toggle-sub">+58 STR · +55 ATT · +31% Dmg · +11% CR</span>
-                </button>
-              )}
+              <button
+                type="button"
+                className={`buff-toggle-card ${buffs.enabled && buffs.bossRushPotion ? 'active' : ''}`}
+                onClick={() =>
+                  patchBuffs({ enabled: true, bossRushPotion: !buffs.bossRushPotion })
+                }
+              >
+                <span className="buff-toggle-title">
+                  Sparkling Red Star
+                  <span>{buffs.enabled && buffs.bossRushPotion ? 'ON' : 'OFF'}</span>
+                </span>
+                <span className="buff-toggle-sub">+20% Boss Damage</span>
+              </button>
+
+              <button
+                type="button"
+                className={`buff-toggle-card ${buffs.enabled && buffs.guildBlessing ? 'active' : ''}`}
+                onClick={() =>
+                  patchBuffs({ enabled: true, guildBlessing: !buffs.guildBlessing })
+                }
+              >
+                <span className="buff-toggle-title">
+                  Guild Blessing
+                  <span>{buffs.enabled && buffs.guildBlessing ? 'ON' : 'OFF'}</span>
+                </span>
+                <span className="buff-toggle-sub">+30 Base {attLabel}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`buff-toggle-card ${buffs.enabled && buffs.mvpSuperpower ? 'active' : ''}`}
+                onClick={() =>
+                  patchBuffs({ enabled: true, mvpSuperpower: !buffs.mvpSuperpower })
+                }
+              >
+                <span className="buff-toggle-title">
+                  MVP Superpower
+                  <span>{buffs.enabled && buffs.mvpSuperpower ? 'ON' : 'OFF'}</span>
+                </span>
+                <span className="buff-toggle-sub">+30 Base {attLabel}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`buff-toggle-card ${buffs.enabled && buffs.monsterParkPotion ? 'active' : ''}`}
+                onClick={() =>
+                  patchBuffs({ enabled: true, monsterParkPotion: !buffs.monsterParkPotion })
+                }
+              >
+                <span className="buff-toggle-title">
+                  Monster Park Pot
+                  <span>{buffs.enabled && buffs.monsterParkPotion ? 'ON' : 'OFF'}</span>
+                </span>
+                <span className="buff-toggle-sub">+30 Base {attLabel}</span>
+              </button>
+
+              <button
+                type="button"
+                className={`buff-toggle-card ${buffs.enabled && buffs.echoOfHero ? 'active' : ''}`}
+                onClick={() => patchBuffs({ enabled: true, echoOfHero: !buffs.echoOfHero })}
+              >
+                <span className="buff-toggle-title">
+                  Echo of Hero
+                  <span>{buffs.enabled && buffs.echoOfHero ? 'ON' : 'OFF'}</span>
+                </span>
+                <span className="buff-toggle-sub">+4% {attLabel}</span>
+              </button>
             </div>
 
             <div className="ms-stat-grid" style={{ opacity: buffs.enabled ? 1 : 0.55 }}>
               <div className="ms-stat-row">
-                <label htmlFor="buff-main-stat">+{primaryStat} (DCO / Class)</label>
-                <input
-                  id="buff-main-stat"
-                  type="number"
-                  className="input mono"
-                  value={buffs.flatMainStat ?? 0}
-                  onChange={(e) =>
-                    patchBuffs({ enabled: true, flatMainStat: numVal(e.target.value) })
-                  }
-                />
-              </div>
-              <div className="ms-stat-row">
-                <label htmlFor="buff-flat-att">+Base {attLabel} (Active)</label>
+                <label htmlFor="buff-flat-att">Extra +Base {attLabel}</label>
                 <input
                   id="buff-flat-att"
                   type="number"
@@ -846,20 +915,7 @@ export function StatWindowView({
                 />
               </div>
               <div className="ms-stat-row">
-                <label htmlFor="buff-dmg-pct">+Damage % (Active)</label>
-                <input
-                  id="buff-dmg-pct"
-                  type="number"
-                  step="0.5"
-                  className="input mono"
-                  value={buffs.damagePct ?? 0}
-                  onChange={(e) =>
-                    patchBuffs({ enabled: true, damagePct: numVal(e.target.value) })
-                  }
-                />
-              </div>
-              <div className="ms-stat-row">
-                <label htmlFor="buff-boss-pct">+Boss % (Hyper / Pots)</label>
+                <label htmlFor="buff-boss-pct">Extra +Boss %</label>
                 <input
                   id="buff-boss-pct"
                   type="number"
@@ -872,20 +928,20 @@ export function StatWindowView({
                 />
               </div>
               <div className="ms-stat-row">
-                <label htmlFor="buff-cr-pct">+Crit Rate % (Class / DCO)</label>
+                <label htmlFor="buff-dmg-pct">Extra +Damage %</label>
                 <input
-                  id="buff-cr-pct"
+                  id="buff-dmg-pct"
                   type="number"
-                  step="1"
+                  step="0.5"
                   className="input mono"
-                  value={buffs.critRatePct ?? 0}
+                  value={buffs.damagePct ?? 0}
                   onChange={(e) =>
-                    patchBuffs({ enabled: true, critRatePct: numVal(e.target.value) })
+                    patchBuffs({ enabled: true, damagePct: numVal(e.target.value) })
                   }
                 />
               </div>
               <div className="ms-stat-row">
-                <label htmlFor="buff-cd-pct">+Crit Dmg % (Class / DCO)</label>
+                <label htmlFor="buff-cd-pct">Extra +Crit Dmg %</label>
                 <input
                   id="buff-cd-pct"
                   type="number"
@@ -911,24 +967,17 @@ export function StatWindowView({
                   fontSize: 11.5,
                 }}
               >
-                <span className="badge badge-blue mono">
-                  CR: {effectiveSw.critRatePct}% →{' '}
-                  {Math.min(100, Math.round(reconciled.snapshot.critRatePct))}%
-                  {reconciled.snapshot.critRatePct > 100
-                    ? ` (${Math.round(reconciled.snapshot.critRatePct)}%)`
-                    : ''}
-                </span>
                 <span className="badge mono">
-                  CD: {effectiveSw.critDamagePct.toFixed(1)}% →{' '}
-                  {reconciled.snapshot.critDamagePct.toFixed(1)}%
+                  Boss: {effectiveSw.bossDamagePct.toFixed(1)}% →{' '}
+                  {reconciled.snapshot.bossDamagePct.toFixed(1)}%
                 </span>
                 <span className="badge mono">
                   Dmg: {effectiveSw.damagePct.toFixed(1)}% →{' '}
                   {reconciled.snapshot.damagePct.toFixed(1)}%
                 </span>
                 <span className="badge mono">
-                  Boss: {effectiveSw.bossDamagePct.toFixed(1)}% →{' '}
-                  {reconciled.snapshot.bossDamagePct.toFixed(1)}%
+                  CD: {effectiveSw.critDamagePct.toFixed(1)}% →{' '}
+                  {reconciled.snapshot.critDamagePct.toFixed(1)}%
                 </span>
                 <span className="badge mono">
                   {attLabel}: {effectiveSw.attack.toLocaleString()} →{' '}

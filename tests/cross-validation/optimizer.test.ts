@@ -351,5 +351,32 @@ describe('Optimizer Integration Tests (Quanah Badger1 & Heroic Angelic Buster)',
     assert.equal(recBuffedMob.snapshot.critDamagePct, 166.5 + 8 + 4);
     assert.equal(recBuffedMob.snapshot.damagePct, 98.5 + 31);
     assert.equal(recBuffedMob.snapshot.bossDamagePct, 275);
+
+    // MapleScouter-style Bossing Doping toggles (Guild Skills + Sparkling Red Star + G-Buff/MVP/MP + Echo)
+    const dopedChar = {
+      ...EREL_QUANAH_PRESET,
+      statWindow: {
+        ...EREL_QUANAH_PRESET.statWindow!,
+        combatBuffs: {
+          enabled: true,
+          guildSkills: true,
+          bossRushPotion: true,
+          guildBlessing: true,
+          mvpSuperpower: true,
+          monsterParkPotion: true,
+          echoOfHero: true,
+        },
+      },
+    };
+    const recDopedBoss = reconcileCharacterState(dopedChar, { isBoss: true, enemyPdrPct: 300 });
+    assert.equal(
+      recDopedBoss.combatPowerEvaluation?.combatPower,
+      recUnbuffed.combatPowerEvaluation?.combatPower,
+    );
+    assert.equal(recDopedBoss.snapshot.bossDamagePct, 275 + 30 + 20);
+    assert.equal(recDopedBoss.snapshot.damagePct, 98.5 + 30);
+    assert.equal(recDopedBoss.snapshot.critDamagePct, 166.5 + 30);
+    assert.equal(recDopedBoss.snapshot.attackPct, 150 + 4);
+    assert.ok(Math.abs(recDopedBoss.snapshot.attack - (3216 + 90)) < 1e-6);
   });
 });

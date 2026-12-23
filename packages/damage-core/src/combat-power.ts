@@ -10,17 +10,29 @@ import { applyStatDelta } from './calculator.ts';
 import type { CharacterSnapshot, StatDelta, StatMap } from './types.ts';
 
 /**
- * Active/toggle combat buffs (DSE, DCO, class buffs, Guild Skills, consumables).
- * Applied ONLY to DPS / Upgrade Advisor evaluation; ignored by Combat Power (matching in-game CP).
+ * Temporary Bossing Doping / Consumables & Guild Skills (MapleScouter-style).
+ * Users enter their Stat Window with DCO + DSE + sustained class buffs already active in-game;
+ * these toggles layer temporary bossing consumables/Guild Skills onto DPS & Upgrade Advisor only
+ * (ignored by Combat Power, matching in-game CP).
  */
 export interface CombatBuffsConfig {
-  /** Master toggle: apply combat/bossing buffs to DPS & Upgrade Advisor. */
+  /** Master toggle: apply bossing doping/buffs to DPS & Upgrade Advisor. */
   readonly enabled?: boolean;
-  /** Decent Sharp Eyes: +10% Crit Rate, +8% Crit Damage. */
-  readonly decentSharpEyes?: boolean;
   /** Noblesse Guild Skills (15/15/15): +30% Boss Damage, +30% Damage, +30% Crit Damage (Bossing only). */
   readonly guildSkills?: boolean;
-  /** Class / DCO / Active / Consumable buff deltas beyond DSE & Guild Skills. */
+  /** Sparkling Red Star / Boss Rush Potion: +20% Boss Damage (Bossing only). */
+  readonly bossRushPotion?: boolean;
+  /** Guild Blessing: +30 Base ATT/MATT. */
+  readonly guildBlessing?: boolean;
+  /** MVP Superpower Buff: +30 Base ATT/MATT. */
+  readonly mvpSuperpower?: boolean;
+  /** Monster Park Red/Blue Potion: +30 Base ATT/MATT. */
+  readonly monsterParkPotion?: boolean;
+  /** Echo of Hero: +4% ATT/MATT. */
+  readonly echoOfHero?: boolean;
+  /** Legacy/optional Decent Sharp Eyes (+10% Crit Rate, +8% Crit Damage) for unbuffed imports. */
+  readonly decentSharpEyes?: boolean;
+  /** Extra custom doping / event / Hyper Stat deltas. */
   readonly flatMainStat?: number;
   readonly flatAttack?: number;
   readonly attackPct?: number;
@@ -33,7 +45,7 @@ export interface CombatBuffsConfig {
 
 /**
  * Verified sustained self-buffs for Erel Light (DSE + DCO + Erel active/toggle buffs),
- * measured directly from live Lv.281 unbuffed vs. buffed Stat Window diffs.
+ * kept exported for backward compatibility / unbuffed snapshot comparisons.
  */
 export const EREL_SUSTAINED_COMBAT_BUFFS: CombatBuffsConfig = {
   enabled: true,
@@ -59,12 +71,18 @@ export function resolveCombatBuffsDelta(
   const isBoss = options.isBoss !== false;
 
   const flatMain = buffs.flatMainStat ?? 0;
-  const flatAttack = buffs.flatAttack ?? 0;
-  const attackPct = buffs.attackPct ?? 0;
+  const flatAttack =
+    (buffs.flatAttack ?? 0) +
+    (buffs.guildBlessing ? 30 : 0) +
+    (buffs.mvpSuperpower ? 30 : 0) +
+    (buffs.monsterParkPotion ? 30 : 0);
+  const attackPct = (buffs.attackPct ?? 0) + (buffs.echoOfHero ? 4 : 0);
   const damagePct =
     (buffs.damagePct ?? 0) + (buffs.guildSkills && isBoss ? 30 : 0);
   const bossDamagePct =
-    (buffs.bossDamagePct ?? 0) + (buffs.guildSkills && isBoss ? 30 : 0);
+    (buffs.bossDamagePct ?? 0) +
+    (buffs.guildSkills && isBoss ? 30 : 0) +
+    (buffs.bossRushPotion && isBoss ? 20 : 0);
   const critRatePct =
     (buffs.critRatePct ?? 0) + (buffs.decentSharpEyes ? 10 : 0);
   const critDamagePct =
