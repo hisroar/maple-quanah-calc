@@ -38,6 +38,7 @@ export function StatWindowView({
   onAddCharacter,
 }: StatWindowViewProps) {
   const [showNewChar, setShowNewChar] = useState(false);
+  const [showCpExclusions, setShowCpExclusions] = useState(false);
   const [newName, setNewName] = useState('New Character');
   const [newClassId, setNewClassId] = useState('erel_light');
   const [newServer, setNewServer] = useState<'quanah' | 'heroic'>(charState.serverMode);
@@ -45,7 +46,7 @@ export function StatWindowView({
   const profile = getClassProfile(charState.classId);
   const primaryStat = profile.primaryStats[0] ?? 'STR';
   const secondaryStat = profile.secondaryStats[0] ?? 'DEX';
-  const attLabel = profile.attackType === 'MATT' ? 'MAGIC ATT' : 'ATTACK POWER';
+  const attLabel = profile.attackType === 'MATT' ? 'MATT' : 'ATT';
 
   const effectiveSw = resolveEffectiveStatWindow(charState) ?? {
     classId: charState.classId,
@@ -58,7 +59,7 @@ export function StatWindowView({
     hp: 10_000,
     mainStatPct: 100,
     secondaryStatPct: 20,
-    allStatPct: 20,
+    allStatPct: 0,
     unaffectedMainStat: 0,
     unaffectedSecondaryStat: 0,
     attack: 1000,
@@ -90,6 +91,111 @@ export function StatWindowView({
     });
   };
 
+  const getWindowStat = (stat: string): number => {
+    switch (stat) {
+      case 'STR':
+        return effectiveSw.str;
+      case 'DEX':
+        return effectiveSw.dex;
+      case 'INT':
+        return effectiveSw.int;
+      case 'LUK':
+        return effectiveSw.luk;
+      case 'HP':
+        return effectiveSw.hp;
+      default:
+        return effectiveSw.str;
+    }
+  };
+
+  const statPatchFor = (stat: string, value: number): Partial<StatWindowInput> => {
+    switch (stat) {
+      case 'STR':
+        return { str: value };
+      case 'DEX':
+        return { dex: value };
+      case 'INT':
+        return { int: value };
+      case 'LUK':
+        return { luk: value };
+      case 'HP':
+        return { hp: value };
+      default:
+        return { str: value };
+    }
+  };
+
+  // MapleScouter-style direct % Value (merges legacy mainStatPct + allStatPct transparently — no All Stat % input needed)
+  const totalMainPct =
+    primaryStat === 'HP'
+      ? effectiveSw.mainStatPct
+      : effectiveSw.mainStatPct + effectiveSw.allStatPct;
+  const totalSecPct =
+    secondaryStat === 'HP'
+      ? effectiveSw.secondaryStatPct
+      : effectiveSw.secondaryStatPct + effectiveSw.allStatPct;
+
+  const displayedMainTotal = getWindowStat(primaryStat);
+  const displayedSecTotal = getWindowStat(secondaryStat);
+
+  const resolvedBaseMain =
+    effectiveSw.baseMainStat ??
+    Math.round(
+      Math.max(0, displayedMainTotal - effectiveSw.unaffectedMainStat) /
+        Math.max(1e-6, 1 + totalMainPct / 100),
+    );
+  const resolvedBaseSec =
+    effectiveSw.baseSecondaryStat ??
+    Math.round(
+      Math.max(0, displayedSecTotal - effectiveSw.unaffectedSecondaryStat) /
+        Math.max(1e-6, 1 + totalSecPct / 100),
+    );
+  const resolvedBaseAtt =
+    effectiveSw.baseAttack ??
+    Math.round(effectiveSw.attack / Math.max(1e-6, 1 + effectiveSw.attackPct / 100));
+
+  const patchMainRow = (next: { base?: number; pct?: number; unaf?: number }) => {
+    const base = Math.max(0, next.base ?? resolvedBaseMain);
+    const pct = Math.max(0, next.pct ?? totalMainPct);
+    const unaf = Math.max(0, next.unaf ?? effectiveSw.unaffectedMainStat);
+    const computedTotal = Math.floor(base * (1 + pct / 100)) + unaf;
+    patchSw({
+      ...statPatchFor(primaryStat, computedTotal),
+      baseMainStat: base,
+      mainStatPct: pct,
+      secondaryStatPct: totalSecPct,
+      allStatPct: 0,
+      unaffectedMainStat: unaf,
+      ...(primaryStat === 'HP' ? { unaffectedHp: unaf } : {}),
+    });
+  };
+
+  const patchSecRow = (next: { base?: number; pct?: number; unaf?: number }) => {
+    const base = Math.max(0, next.base ?? resolvedBaseSec);
+    const pct = Math.max(0, next.pct ?? totalSecPct);
+    const unaf = Math.max(0, next.unaf ?? effectiveSw.unaffectedSecondaryStat);
+    const computedTotal = Math.floor(base * (1 + pct / 100)) + unaf;
+    patchSw({
+      ...statPatchFor(secondaryStat, computedTotal),
+      baseSecondaryStat: base,
+      mainStatPct: totalMainPct,
+      secondaryStatPct: pct,
+      allStatPct: 0,
+      unaffectedSecondaryStat: unaf,
+    });
+  };
+
+  const patchAttRow = (next: { base?: number; pct?: number }) => {
+    const base = Math.max(0, next.base ?? resolvedBaseAtt);
+    const pct = Math.max(0, next.pct ?? effectiveSw.attackPct);
+    const computedAtt = Math.floor(base * (1 + pct / 100));
+    patchSw({
+      baseAttack: base,
+      attackPct: pct,
+      attack: computedAtt,
+    });
+  };
+
   const buffs: CombatBuffsConfig = effectiveSw.combatBuffs ?? {
     enabled: false,
     decentSharpEyes: true,
@@ -104,6 +210,12 @@ export function StatWindowView({
       },
     });
   };
+
+  const isErelSelfBuffActive =
+    Boolean(buffs.enabled) &&
+    (buffs.damagePct ?? 0) === EREL_SUSTAINED_COMBAT_BUFFS.damagePct &&
+    (buffs.flatAttack ?? 0) === EREL_SUSTAINED_COMBAT_BUFFS.flatAttack &&
+    (buffs.critRatePct ?? 0) === EREL_SUSTAINED_COMBAT_BUFFS.critRatePct;
 
   const patchWeaponConv = (
     patch: Partial<NonNullable<StatWindowInput['weaponConversion']>>,
@@ -240,7 +352,10 @@ export function StatWindowView({
               {cpEval.weaponConstantRatio.toFixed(2)}
             </span>
             <span>×</span>
-            <span className="ms-formula-term" title={`4×${cpEval.cpMainStat.toLocaleString()} + ${cpEval.cpSecondaryStat.toLocaleString()}`}>
+            <span
+              className="ms-formula-term"
+              title={`4×${cpEval.cpMainStat.toLocaleString()} + ${cpEval.cpSecondaryStat.toLocaleString()}`}
+            >
               <span>Stat</span>
               {cpEval.cpStatFactor.toLocaleString()}
             </span>
@@ -253,7 +368,10 @@ export function StatWindowView({
               {cpEval.cpEffectiveAttack.toLocaleString()}
             </span>
             <span>×</span>
-            <span className="ms-formula-term" title={`1 + (${cpEval.cpDamagePct}% + ${cpEval.cpBossDamagePct}%)`}>
+            <span
+              className="ms-formula-term"
+              title={`1 + (${cpEval.cpDamagePct}% + ${cpEval.cpBossDamagePct}%)`}
+            >
               <span>Dmg+Boss</span>
               {cpEval.cpDamageMultiplier.toFixed(4)}
             </span>
@@ -263,7 +381,10 @@ export function StatWindowView({
               {cpEval.cpFinalDamageMultiplier.toFixed(4)}
             </span>
             <span>×</span>
-            <span className="ms-formula-term" title={`1.35 + ${cpEval.cpCritDamagePct.toFixed(2)}%`}>
+            <span
+              className="ms-formula-term"
+              title={`1.35 + ${cpEval.cpCritDamagePct.toFixed(2)}%`}
+            >
               <span>Crit</span>
               {cpEval.cpCritMultiplier.toFixed(4)}
             </span>
@@ -277,9 +398,7 @@ export function StatWindowView({
             <span className="mono">
               Ratio Obs/Calc = {diag.observedToComputedRatio.toFixed(5)}×
             </span>
-            <span className="panel-subtitle">
-              Single-term delta to hit 0:
-            </span>
+            <span className="panel-subtitle">Single-term delta to hit 0:</span>
             <span className="badge mono">
               ATT: {diag.impliedEffectiveAttDelta >= 0 ? '+' : ''}
               {diag.impliedEffectiveAttDelta.toFixed(1)}
@@ -341,21 +460,21 @@ export function StatWindowView({
         )}
       </section>
 
-      {/* Main 2-Column Stat Window Layout */}
+      {/* Main 2-Column MapleScouter-Style Layout */}
       <div className="grid-2">
-        {/* Left: In-Game Stat Window Inputs */}
+        {/* Left: Direct Input (MapleScouter 3x3 Hover Table + Stat Window Grid) */}
         <section className="ms-stat-window-card">
-          <div className="panel-header">
+          <div className="panel-header" style={{ marginBottom: 10 }}>
             <div>
-              <h2 className="panel-title">Character Info · Stat Window</h2>
+              <h2 className="panel-title">Direct Input · Stat Window</h2>
               <div className="panel-subtitle">
-                Enter the numbers shown in your in-game Stat Window. These anchor all upgrade FD% math.
+                Enter your unbuffed Stat Window &amp; hover tooltip numbers directly (no All Stat % needed).
               </div>
             </div>
           </div>
 
-          <div className="field-row" style={{ marginBottom: 12 }}>
-            <div className="field" style={{ flex: 1, minWidth: 150 }}>
+          <div className="field-row" style={{ marginBottom: 14 }}>
+            <div className="field" style={{ flex: 1, minWidth: 140 }}>
               <label htmlFor="sw-name">Character Name</label>
               <input
                 id="sw-name"
@@ -391,7 +510,7 @@ export function StatWindowView({
                 id="sw-level"
                 type="number"
                 className="input mono"
-                style={{ width: 78 }}
+                style={{ width: 76 }}
                 value={charState.level}
                 onChange={(e) => {
                   const lv = Math.max(1, Math.min(350, numVal(e.target.value, 260)));
@@ -405,75 +524,118 @@ export function StatWindowView({
             </div>
           </div>
 
+          {/* MapleScouter-Style 3x3 Stat Table (Hover Applied Values -> Auto Totals) */}
+          <div className="scouter-table-wrap">
+            <table className="scouter-table">
+              <thead>
+                <tr>
+                  <th>Stat (Hover)</th>
+                  <th>Base Value</th>
+                  <th>% Value</th>
+                  <th>% Not Applied</th>
+                  <th>Total</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>{primaryStat} (Main)</td>
+                  <td>
+                    <input
+                      id="sw-base-main"
+                      type="number"
+                      className="input mono"
+                      aria-label={`Base ${primaryStat}`}
+                      value={resolvedBaseMain}
+                      onChange={(e) => patchMainRow({ base: numVal(e.target.value) })}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      id="sw-main-pct"
+                      type="number"
+                      className="input mono"
+                      aria-label={`${primaryStat} % Value`}
+                      value={totalMainPct}
+                      onChange={(e) => patchMainRow({ pct: numVal(e.target.value) })}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      id="sw-unaf-main"
+                      type="number"
+                      className="input mono"
+                      aria-label={`${primaryStat} % Not Applied`}
+                      value={effectiveSw.unaffectedMainStat}
+                      onChange={(e) => patchMainRow({ unaf: numVal(e.target.value) })}
+                    />
+                  </td>
+                  <td className="scouter-total">{displayedMainTotal.toLocaleString()}</td>
+                </tr>
+                <tr>
+                  <td>{secondaryStat} (Sub)</td>
+                  <td>
+                    <input
+                      id="sw-base-sec"
+                      type="number"
+                      className="input mono"
+                      aria-label={`Base ${secondaryStat}`}
+                      value={resolvedBaseSec}
+                      onChange={(e) => patchSecRow({ base: numVal(e.target.value) })}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      id="sw-sec-pct"
+                      type="number"
+                      className="input mono"
+                      aria-label={`${secondaryStat} % Value`}
+                      value={totalSecPct}
+                      onChange={(e) => patchSecRow({ pct: numVal(e.target.value) })}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      id="sw-unaf-sec"
+                      type="number"
+                      className="input mono"
+                      aria-label={`${secondaryStat} % Not Applied`}
+                      value={effectiveSw.unaffectedSecondaryStat}
+                      onChange={(e) => patchSecRow({ unaf: numVal(e.target.value) })}
+                    />
+                  </td>
+                  <td className="scouter-total">{displayedSecTotal.toLocaleString()}</td>
+                </tr>
+                <tr>
+                  <td>{attLabel}</td>
+                  <td>
+                    <input
+                      id="sw-base-att"
+                      type="number"
+                      className="input mono"
+                      aria-label={`Base ${attLabel}`}
+                      value={resolvedBaseAtt}
+                      onChange={(e) => patchAttRow({ base: numVal(e.target.value) })}
+                    />
+                  </td>
+                  <td>
+                    <input
+                      id="sw-att-pct"
+                      type="number"
+                      className="input mono"
+                      aria-label={`${attLabel} % Value`}
+                      value={effectiveSw.attackPct}
+                      onChange={(e) => patchAttRow({ pct: numVal(e.target.value) })}
+                    />
+                  </td>
+                  <td className="scouter-na">—</td>
+                  <td className="scouter-total">{effectiveSw.attack.toLocaleString()}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          {/* 2-Column Combat Stats Grid (Direct from Stat Window) */}
           <div className="ms-stat-grid">
-            <div className="ms-stat-row">
-              <label htmlFor="sw-str">
-                STR {primaryStat === 'STR' ? '(Main)' : secondaryStat === 'STR' ? '(Sec)' : ''}
-              </label>
-              <input
-                id="sw-str"
-                type="number"
-                className="input mono"
-                value={effectiveSw.str}
-                onChange={(e) => patchSw({ str: numVal(e.target.value) })}
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-dex">
-                DEX {primaryStat === 'DEX' ? '(Main)' : secondaryStat === 'DEX' ? '(Sec)' : ''}
-              </label>
-              <input
-                id="sw-dex"
-                type="number"
-                className="input mono"
-                value={effectiveSw.dex}
-                onChange={(e) => patchSw({ dex: numVal(e.target.value) })}
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-int">
-                INT {primaryStat === 'INT' ? '(Main)' : secondaryStat === 'INT' ? '(Sec)' : ''}
-              </label>
-              <input
-                id="sw-int"
-                type="number"
-                className="input mono"
-                value={effectiveSw.int}
-                onChange={(e) => patchSw({ int: numVal(e.target.value) })}
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-luk">
-                LUK {primaryStat === 'LUK' ? '(Main)' : secondaryStat === 'LUK' ? '(Sec)' : ''}
-              </label>
-              <input
-                id="sw-luk"
-                type="number"
-                className="input mono"
-                value={effectiveSw.luk}
-                onChange={(e) => patchSw({ luk: numVal(e.target.value) })}
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-hp">Max HP</label>
-              <input
-                id="sw-hp"
-                type="number"
-                className="input mono"
-                value={effectiveSw.hp}
-                onChange={(e) => patchSw({ hp: numVal(e.target.value) })}
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-att">{attLabel}</label>
-              <input
-                id="sw-att"
-                type="number"
-                className="input mono"
-                value={effectiveSw.attack}
-                onChange={(e) => patchSw({ attack: numVal(e.target.value) })}
-              />
-            </div>
             <div className="ms-stat-row">
               <label htmlFor="sw-dmg">DAMAGE (%)</label>
               <input
@@ -540,11 +702,33 @@ export function StatWindowView({
               />
             </div>
             <div className="ms-stat-row">
-              <label htmlFor="sw-range">Observed Max Range</label>
+              <label htmlFor="sw-normal">NORMAL DMG (%)</label>
+              <input
+                id="sw-normal"
+                type="number"
+                step="0.01"
+                className="input mono"
+                value={effectiveSw.normalDamagePct ?? 0}
+                onChange={(e) => patchSw({ normalDamagePct: numVal(e.target.value) })}
+              />
+            </div>
+            <div className="ms-stat-row">
+              <label htmlFor="sw-cdr">CDR HAT (sec)</label>
+              <input
+                id="sw-cdr"
+                type="number"
+                className="input mono"
+                value={effectiveSw.cdrHatSec ?? 0}
+                onChange={(e) => patchSw({ cdrHatSec: numVal(e.target.value) })}
+              />
+            </div>
+            <div className="ms-stat-row" style={{ gridColumn: '1 / -1' }}>
+              <label htmlFor="sw-range">Observed Max Damage Range (optional verification)</label>
               <input
                 id="sw-range"
                 type="number"
                 className="input mono"
+                style={{ width: 150 }}
                 value={effectiveSw.observedMaxDamageRange ?? ''}
                 placeholder="Optional check"
                 onChange={(e) =>
@@ -555,338 +739,18 @@ export function StatWindowView({
                 }
               />
             </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-cdr">CDR Hat (sec)</label>
-              <input
-                id="sw-cdr"
-                type="number"
-                className="input mono"
-                value={effectiveSw.cdrHatSec ?? 0}
-                onChange={(e) => patchSw({ cdrHatSec: numVal(e.target.value) })}
-              />
-            </div>
-          </div>
-
-          <div className="divider" />
-
-          <h3 style={{ fontSize: 13, marginBottom: 8 }}>
-            Stat Scaling Split (From Stat Hover Tooltips)
-          </h3>
-          <div className="panel-subtitle" style={{ marginBottom: 10 }}>
-            Used to separate Flat Stat vs. %Stat vs. %All Stat (critical for accurate Quanah Flame &amp; Potential math).
-          </div>
-
-          <div className="ms-stat-grid">
-            <div className="ms-stat-row">
-              <label htmlFor="sw-base-main">Base {primaryStat} (Hover Applied)</label>
-              <input
-                id="sw-base-main"
-                type="number"
-                className="input mono"
-                placeholder="Auto"
-                value={effectiveSw.baseMainStat ?? ''}
-                onChange={(e) =>
-                  patchSw({
-                    baseMainStat:
-                      e.target.value === '' ? undefined : numVal(e.target.value),
-                  })
-                }
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-base-sec">Base {secondaryStat} (Hover Applied)</label>
-              <input
-                id="sw-base-sec"
-                type="number"
-                className="input mono"
-                placeholder="Auto"
-                value={effectiveSw.baseSecondaryStat ?? ''}
-                onChange={(e) =>
-                  patchSw({
-                    baseSecondaryStat:
-                      e.target.value === '' ? undefined : numVal(e.target.value),
-                  })
-                }
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-base-att">Base {profile.attackType} (Hover Applied)</label>
-              <input
-                id="sw-base-att"
-                type="number"
-                className="input mono"
-                placeholder="Auto"
-                value={effectiveSw.baseAttack ?? ''}
-                onChange={(e) =>
-                  patchSw({
-                    baseAttack:
-                      e.target.value === '' ? undefined : numVal(e.target.value),
-                  })
-                }
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-att-pct">Total {profile.attackType} %</label>
-              <input
-                id="sw-att-pct"
-                type="number"
-                className="input mono"
-                value={effectiveSw.attackPct}
-                onChange={(e) => patchSw({ attackPct: numVal(e.target.value) })}
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-main-pct">{primaryStat} % (excl. AllStat%)</label>
-              <input
-                id="sw-main-pct"
-                type="number"
-                className="input mono"
-                value={effectiveSw.mainStatPct}
-                onChange={(e) => patchSw({ mainStatPct: numVal(e.target.value) })}
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-all-pct">All Stat %</label>
-              <input
-                id="sw-all-pct"
-                type="number"
-                className="input mono"
-                value={effectiveSw.allStatPct}
-                onChange={(e) => patchSw({ allStatPct: numVal(e.target.value) })}
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-sec-pct">{secondaryStat} % (excl. AllStat%)</label>
-              <input
-                id="sw-sec-pct"
-                type="number"
-                className="input mono"
-                value={effectiveSw.secondaryStatPct}
-                onChange={(e) => patchSw({ secondaryStatPct: numVal(e.target.value) })}
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-unaf-main">Final {primaryStat} (Not Applied)</label>
-              <input
-                id="sw-unaf-main"
-                type="number"
-                className="input mono"
-                value={effectiveSw.unaffectedMainStat}
-                onChange={(e) => patchSw({ unaffectedMainStat: numVal(e.target.value) })}
-              />
-            </div>
-            <div className="ms-stat-row">
-              <label htmlFor="sw-unaf-sec">Final {secondaryStat} (Not Applied)</label>
-              <input
-                id="sw-unaf-sec"
-                type="number"
-                className="input mono"
-                value={effectiveSw.unaffectedSecondaryStat}
-                onChange={(e) => patchSw({ unaffectedSecondaryStat: numVal(e.target.value) })}
-              />
-            </div>
           </div>
         </section>
 
-        {/* Right: CP Skill Exclusions + Weapon Bow Conversion + Live Equivalences */}
+        {/* Right: Buffs (Doping) + Live Equivalences + Collapsible CP Skill Exclusions */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          {/* 1. Combat / Bossing Buffs */}
           <section className="ms-stat-window-card">
-            <div className="panel-header">
+            <div className="panel-header" style={{ marginBottom: 10 }}>
               <div>
-                <h2 className="panel-title">Combat Power Exclusions (Hover → Skills)</h2>
+                <h2 className="panel-title">Combat &amp; Bossing Buffs</h2>
                 <div className="panel-subtitle">
-                  {charState.serverMode === 'quanah'
-                    ? 'Enter excluded Skill lines directly from each hover tooltip. In Quanah, Erda Link, Mapae Power Module (+18% ATT / +12% CD), and Inspector Acumen COUNT in CP; Job/Link/V-Matrix passives, Quanah Buff, and Hologram Skills are excluded.'
-                    : 'Enter excluded Skill / Consumable lines directly from each stat hover tooltip. Skill Base Stat is subtracted before %Stat automatically.'}
-                </div>
-              </div>
-            </div>
-
-            <div className="ms-stat-grid">
-              <div className="ms-stat-row">
-                <label htmlFor="cp-ex-main">Skill Base {primaryStat} (pre-%)</label>
-                <input
-                  id="cp-ex-main"
-                  type="number"
-                  className="input mono"
-                  value={effectiveSw.excludedSkillBaseMainStat ?? 0}
-                  onChange={(e) =>
-                    patchSw({
-                      excludedSkillBaseMainStat: numVal(e.target.value),
-                      excludedSkillMainStat: undefined,
-                    })
-                  }
-                />
-              </div>
-              <div className="ms-stat-row">
-                <label htmlFor="cp-ex-sec">Skill Base {secondaryStat} (pre-%)</label>
-                <input
-                  id="cp-ex-sec"
-                  type="number"
-                  className="input mono"
-                  value={effectiveSw.excludedSkillBaseSecondaryStat ?? 0}
-                  onChange={(e) =>
-                    patchSw({
-                      excludedSkillBaseSecondaryStat: numVal(e.target.value),
-                      excludedSkillSecondaryStat: undefined,
-                    })
-                  }
-                />
-              </div>
-              <div className="ms-stat-row">
-                <label htmlFor="cp-ex-att">Excluded Flat {profile.attackType}</label>
-                <input
-                  id="cp-ex-att"
-                  type="number"
-                  className="input mono"
-                  value={effectiveSw.excludedSkillFlatAttack ?? 0}
-                  onChange={(e) =>
-                    patchSw({ excludedSkillFlatAttack: numVal(e.target.value) })
-                  }
-                />
-              </div>
-              <div className="ms-stat-row">
-                <label htmlFor="cp-ex-attpct">Excluded Skill {profile.attackType}%</label>
-                <input
-                  id="cp-ex-attpct"
-                  type="number"
-                  className="input mono"
-                  value={effectiveSw.excludedSkillAttackPct ?? 0}
-                  onChange={(e) =>
-                    patchSw({ excludedSkillAttackPct: numVal(e.target.value) })
-                  }
-                />
-              </div>
-              <div className="ms-stat-row">
-                <label htmlFor="cp-ex-dmg">Excluded Skill Damage%</label>
-                <input
-                  id="cp-ex-dmg"
-                  type="number"
-                  step="0.1"
-                  className="input mono"
-                  value={effectiveSw.excludedSkillDamagePct ?? 0}
-                  onChange={(e) =>
-                    patchSw({ excludedSkillDamagePct: numVal(e.target.value) })
-                  }
-                />
-              </div>
-              <div className="ms-stat-row">
-                <label htmlFor="cp-ex-boss">Excluded Skill Boss%</label>
-                <input
-                  id="cp-ex-boss"
-                  type="number"
-                  step="0.1"
-                  className="input mono"
-                  value={effectiveSw.excludedSkillBossDamagePct ?? 0}
-                  onChange={(e) =>
-                    patchSw({ excludedSkillBossDamagePct: numVal(e.target.value) })
-                  }
-                />
-              </div>
-              <div className="ms-stat-row">
-                <label htmlFor="cp-ex-cd">Excluded Skill CritDmg%</label>
-                <input
-                  id="cp-ex-cd"
-                  type="number"
-                  step="0.01"
-                  className="input mono"
-                  value={effectiveSw.excludedSkillCritDamagePct ?? 0}
-                  onChange={(e) =>
-                    patchSw({ excludedSkillCritDamagePct: numVal(e.target.value) })
-                  }
-                />
-              </div>
-              <div className="ms-stat-row">
-                <label htmlFor="cp-fd">CP-Eligible FD% (Heroic=45)</label>
-                <input
-                  id="cp-fd"
-                  type="number"
-                  step="0.01"
-                  className="input mono"
-                  value={effectiveSw.cpFinalDamagePct ?? 45}
-                  onChange={(e) =>
-                    patchSw({ cpFinalDamagePct: numVal(e.target.value) })
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="divider" />
-
-            <div className="panel-header" style={{ marginBottom: 8 }}>
-              <div>
-                <h3 style={{ fontSize: 13 }}>Weapon Bow-ATT Conversion</h3>
-                <div className="panel-subtitle">
-                  Auto-synced from your equipped weapon ({equippedWeapon?.name ?? 'None'})
-                </div>
-              </div>
-              {cpEval?.bowConversion && (
-                <span className="badge badge-gold mono">
-                  Weapon {cpEval.bowConversion.weaponTotalAtt} → Bow{' '}
-                  {cpEval.bowConversion.bowTotalAtt} ({formatSignedInt(cpEval.bowConversion.attDelta)}{' '}
-                  ATT)
-                </span>
-              )}
-            </div>
-
-            <div className="field-row">
-              <div className="field">
-                <label htmlFor="bow-tier-select">Equivalent Bow Tier</label>
-                <select
-                  id="bow-tier-select"
-                  className="select"
-                  value={effectiveSw.weaponConversion?.bowBaseAtt ?? 276}
-                  onChange={(e) =>
-                    patchWeaponConv({ bowBaseAtt: numVal(e.target.value, 276) })
-                  }
-                >
-                  {BOW_TIER_PRESETS.map((b) => (
-                    <option key={b.id} value={b.bowBaseAtt}>
-                      {b.label} — {b.bowBaseAtt} Base ATT
-                    </option>
-                  ))}
-                </select>
-              </div>
-              <div className="field">
-                <label htmlFor="bow-custom-delta">Manual Bow Δ ATT (optional)</label>
-                <input
-                  id="bow-custom-delta"
-                  type="number"
-                  className="input mono input-num"
-                  placeholder="Auto"
-                  value={effectiveSw.weaponConversion?.manualAttDeltaOverride ?? ''}
-                  onChange={(e) =>
-                    patchWeaponConv({
-                      manualAttDeltaOverride:
-                        e.target.value === '' ? undefined : numVal(e.target.value),
-                    })
-                  }
-                />
-              </div>
-              <div className="field">
-                <label htmlFor="wep-const-ratio">Weapon Constant Ratio</label>
-                <input
-                  id="wep-const-ratio"
-                  type="number"
-                  step="0.001"
-                  className="input mono"
-                  style={{ width: 92 }}
-                  value={effectiveSw.weaponConstantRatio ?? 1.0}
-                  onChange={(e) =>
-                    patchSw({ weaponConstantRatio: numVal(e.target.value, 1.0) })
-                  }
-                />
-              </div>
-            </div>
-          </section>
-
-          {/* Combat / Bossing Buffs (Applied to DPS & Upgrade Advisor only; ignored by CP) */}
-          <section className="ms-stat-window-card">
-            <div className="panel-header" style={{ marginBottom: 8 }}>
-              <div>
-                <h2 className="panel-title">Combat / Bossing Buffs (DSE, DCO &amp; Class Buffs)</h2>
-                <div className="panel-subtitle">
-                  Applied to Bossing FD% &amp; Upgrade Advisor — excluded from Combat Power (matching in-game CP).
+                  Applied to Bossing FD% &amp; Upgrade Advisor — automatically excluded from CP.
                 </div>
               </div>
               <label className="checkbox-label" style={{ fontWeight: 600 }}>
@@ -895,61 +759,68 @@ export function StatWindowView({
                   checked={Boolean(buffs.enabled)}
                   onChange={(e) => patchBuffs({ enabled: e.target.checked })}
                 />
-                Apply to Advisor
+                Active
               </label>
             </div>
 
-            <div
-              style={{
-                display: 'flex',
-                flexWrap: 'wrap',
-                alignItems: 'center',
-                gap: 12,
-                marginBottom: 10,
-                opacity: buffs.enabled ? 1 : 0.55,
-              }}
-            >
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={Boolean(buffs.decentSharpEyes)}
-                  onChange={(e) =>
-                    patchBuffs({ enabled: true, decentSharpEyes: e.target.checked })
-                  }
-                />
-                Decent Sharp Eyes (+10% CR, +8% CD)
-              </label>
-              <label className="checkbox-label">
-                <input
-                  type="checkbox"
-                  checked={Boolean(buffs.guildSkills)}
-                  onChange={(e) =>
-                    patchBuffs({ enabled: true, guildSkills: e.target.checked })
-                  }
-                />
-                Guild Skills 15/15/15 (+30% Boss/Dmg/CD)
-              </label>
+            <div className="buff-toggle-grid" style={{ opacity: buffs.enabled ? 1 : 0.55 }}>
+              <button
+                type="button"
+                className={`buff-toggle-card ${buffs.enabled && buffs.decentSharpEyes ? 'active' : ''}`}
+                onClick={() =>
+                  patchBuffs({ enabled: true, decentSharpEyes: !buffs.decentSharpEyes })
+                }
+              >
+                <span className="buff-toggle-title">
+                  Decent Sharp Eyes
+                  <span>{buffs.enabled && buffs.decentSharpEyes ? 'ON' : 'OFF'}</span>
+                </span>
+                <span className="buff-toggle-sub">+10% Crit Rate · +8% Crit Dmg</span>
+              </button>
+
+              <button
+                type="button"
+                className={`buff-toggle-card ${buffs.enabled && buffs.guildSkills ? 'active' : ''}`}
+                onClick={() => patchBuffs({ enabled: true, guildSkills: !buffs.guildSkills })}
+              >
+                <span className="buff-toggle-title">
+                  Guild Skills 15/15/15
+                  <span>{buffs.enabled && buffs.guildSkills ? 'ON' : 'OFF'}</span>
+                </span>
+                <span className="buff-toggle-sub">+30% Boss · +30% Dmg · +30% CD</span>
+              </button>
+
               {profile.id === 'erel_light' && (
                 <button
                   type="button"
-                  className="btn"
-                  style={{ padding: '4px 10px', fontSize: 11.5 }}
+                  className={`buff-toggle-card ${isErelSelfBuffActive ? 'active' : ''}`}
                   onClick={() =>
-                    patchBuffs({
-                      ...EREL_SUSTAINED_COMBAT_BUFFS,
-                      guildSkills: Boolean(buffs.guildSkills),
-                    })
+                    patchBuffs(
+                      isErelSelfBuffActive
+                        ? {
+                            flatMainStat: 0,
+                            flatAttack: 0,
+                            damagePct: 0,
+                            critRatePct: 0,
+                            critDamagePct: 0,
+                          }
+                        : {
+                            ...EREL_SUSTAINED_COMBAT_BUFFS,
+                            guildSkills: Boolean(buffs.guildSkills),
+                          },
+                    )
                   }
                 >
-                  Load Erel DSE + DCO + Self-Buffs
+                  <span className="buff-toggle-title">
+                    Erel DCO + Self-Buffs
+                    <span>{isErelSelfBuffActive ? 'ON' : 'LOAD'}</span>
+                  </span>
+                  <span className="buff-toggle-sub">+58 STR · +55 ATT · +31% Dmg · +11% CR</span>
                 </button>
               )}
             </div>
 
-            <div
-              className="ms-stat-grid"
-              style={{ opacity: buffs.enabled ? 1 : 0.55 }}
-            >
+            <div className="ms-stat-grid" style={{ opacity: buffs.enabled ? 1 : 0.55 }}>
               <div className="ms-stat-row">
                 <label htmlFor="buff-main-stat">+{primaryStat} (DCO / Class)</label>
                 <input
@@ -963,7 +834,7 @@ export function StatWindowView({
                 />
               </div>
               <div className="ms-stat-row">
-                <label htmlFor="buff-flat-att">+Base {profile.attackType} (Active)</label>
+                <label htmlFor="buff-flat-att">+Base {attLabel} (Active)</label>
                 <input
                   id="buff-flat-att"
                   type="number"
@@ -971,19 +842,6 @@ export function StatWindowView({
                   value={buffs.flatAttack ?? 0}
                   onChange={(e) =>
                     patchBuffs({ enabled: true, flatAttack: numVal(e.target.value) })
-                  }
-                />
-              </div>
-              <div className="ms-stat-row">
-                <label htmlFor="buff-att-pct">+{profile.attackType}% (Active)</label>
-                <input
-                  id="buff-att-pct"
-                  type="number"
-                  step="0.5"
-                  className="input mono"
-                  value={buffs.attackPct ?? 0}
-                  onChange={(e) =>
-                    patchBuffs({ enabled: true, attackPct: numVal(e.target.value) })
                   }
                 />
               </div>
@@ -1054,18 +912,18 @@ export function StatWindowView({
                 }}
               >
                 <span className="badge badge-blue mono">
-                  Crit Rate: {effectiveSw.critRatePct}% →{' '}
+                  CR: {effectiveSw.critRatePct}% →{' '}
                   {Math.min(100, Math.round(reconciled.snapshot.critRatePct))}%
                   {reconciled.snapshot.critRatePct > 100
                     ? ` (${Math.round(reconciled.snapshot.critRatePct)}%)`
                     : ''}
                 </span>
                 <span className="badge mono">
-                  Crit Dmg: {effectiveSw.critDamagePct.toFixed(1)}% →{' '}
+                  CD: {effectiveSw.critDamagePct.toFixed(1)}% →{' '}
                   {reconciled.snapshot.critDamagePct.toFixed(1)}%
                 </span>
                 <span className="badge mono">
-                  Damage: {effectiveSw.damagePct.toFixed(1)}% →{' '}
+                  Dmg: {effectiveSw.damagePct.toFixed(1)}% →{' '}
                   {reconciled.snapshot.damagePct.toFixed(1)}%
                 </span>
                 <span className="badge mono">
@@ -1073,14 +931,14 @@ export function StatWindowView({
                   {reconciled.snapshot.bossDamagePct.toFixed(1)}%
                 </span>
                 <span className="badge mono">
-                  {profile.attackType}: {effectiveSw.attack.toLocaleString()} →{' '}
+                  {attLabel}: {effectiveSw.attack.toLocaleString()} →{' '}
                   {Math.round(reconciled.evaluation.statBreakdown.effectiveAttack).toLocaleString()}
                 </span>
               </div>
             )}
           </section>
 
-          {/* Live Stat Equivalences */}
+          {/* 2. Live Stat Equivalences */}
           <section className="ms-stat-window-card">
             <div className="panel-header" style={{ marginBottom: 10 }}>
               <div>
@@ -1088,7 +946,7 @@ export function StatWindowView({
                   Live Stat Equivalences (Bossing{buffs.enabled ? ' · Buffed' : ''})
                 </h2>
                 <div className="panel-subtitle">
-                  Exact marginal value in Flat {primaryStat} (scaled by %Stat) at your current Stat Window.
+                  Exact marginal value in Flat {primaryStat} (scaled by %Stat) at your current stats.
                 </div>
               </div>
               <span className="badge mono">
@@ -1110,13 +968,13 @@ export function StatWindowView({
                 </span>
               </div>
               <div className="equiv-pill">
-                <span className="equiv-pill-label">1 {profile.attackType}</span>
+                <span className="equiv-pill-label">1 {attLabel}</span>
                 <span className="equiv-pill-val">
                   {eq.attackInScaledPrimaryStat.toFixed(2)} {primaryStat}
                 </span>
               </div>
               <div className="equiv-pill">
-                <span className="equiv-pill-label">1% {profile.attackType}</span>
+                <span className="equiv-pill-label">1% {attLabel}</span>
                 <span className="equiv-pill-val">
                   {eq.pctAttackInScaledPrimaryStat.toFixed(1)} {primaryStat}
                 </span>
@@ -1146,6 +1004,234 @@ export function StatWindowView({
                 </span>
               </div>
             </div>
+          </section>
+
+          {/* 3. Collapsible Combat Power Exclusions & Bow Conversion (Optional fine-tuning) */}
+          <section className="ms-stat-window-card">
+            <div className="panel-header" style={{ marginBottom: showCpExclusions ? 10 : 0 }}>
+              <div>
+                <h2 className="panel-title">Combat Power Exclusions (Optional · For Exact CP)</h2>
+                <div className="panel-subtitle">
+                  Does not affect Upgrade Advisor FD%. Only used to subtract excluded Skill passives when verifying in-game CP.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => setShowCpExclusions((v) => !v)}
+              >
+                {showCpExclusions ? 'Hide' : 'Configure'}
+              </button>
+            </div>
+
+            {!showCpExclusions && (
+              <div
+                style={{
+                  marginTop: 8,
+                  display: 'flex',
+                  flexWrap: 'wrap',
+                  gap: 6,
+                  fontSize: 11,
+                }}
+              >
+                <span className="badge mono">
+                  Skills: -{effectiveSw.excludedSkillBaseMainStat ?? 0} {primaryStat} · -
+                  {effectiveSw.excludedSkillFlatAttack ?? 0} {attLabel}
+                </span>
+                <span className="badge mono">
+                  -{effectiveSw.excludedSkillAttackPct ?? 0}% {attLabel} · -
+                  {effectiveSw.excludedSkillDamagePct ?? 0}% Dmg · -
+                  {effectiveSw.excludedSkillBossDamagePct ?? 0}% Boss · -
+                  {effectiveSw.excludedSkillCritDamagePct ?? 0}% CD
+                </span>
+                {cpEval?.bowConversion && (
+                  <span className="badge badge-gold mono">
+                    Bow Δ: {formatSignedInt(cpEval.bowConversion.attDelta)} {attLabel}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {showCpExclusions && (
+              <>
+                <div className="ms-stat-grid">
+                  <div className="ms-stat-row">
+                    <label htmlFor="cp-ex-main">Skill Base {primaryStat}</label>
+                    <input
+                      id="cp-ex-main"
+                      type="number"
+                      className="input mono"
+                      value={effectiveSw.excludedSkillBaseMainStat ?? 0}
+                      onChange={(e) =>
+                        patchSw({
+                          excludedSkillBaseMainStat: numVal(e.target.value),
+                          excludedSkillMainStat: undefined,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="ms-stat-row">
+                    <label htmlFor="cp-ex-sec">Skill Base {secondaryStat}</label>
+                    <input
+                      id="cp-ex-sec"
+                      type="number"
+                      className="input mono"
+                      value={effectiveSw.excludedSkillBaseSecondaryStat ?? 0}
+                      onChange={(e) =>
+                        patchSw({
+                          excludedSkillBaseSecondaryStat: numVal(e.target.value),
+                          excludedSkillSecondaryStat: undefined,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="ms-stat-row">
+                    <label htmlFor="cp-ex-att">Skill Flat {attLabel}</label>
+                    <input
+                      id="cp-ex-att"
+                      type="number"
+                      className="input mono"
+                      value={effectiveSw.excludedSkillFlatAttack ?? 0}
+                      onChange={(e) =>
+                        patchSw({ excludedSkillFlatAttack: numVal(e.target.value) })
+                      }
+                    />
+                  </div>
+                  <div className="ms-stat-row">
+                    <label htmlFor="cp-ex-attpct">Skill {attLabel}%</label>
+                    <input
+                      id="cp-ex-attpct"
+                      type="number"
+                      className="input mono"
+                      value={effectiveSw.excludedSkillAttackPct ?? 0}
+                      onChange={(e) =>
+                        patchSw({ excludedSkillAttackPct: numVal(e.target.value) })
+                      }
+                    />
+                  </div>
+                  <div className="ms-stat-row">
+                    <label htmlFor="cp-ex-dmg">Skill Damage%</label>
+                    <input
+                      id="cp-ex-dmg"
+                      type="number"
+                      step="0.1"
+                      className="input mono"
+                      value={effectiveSw.excludedSkillDamagePct ?? 0}
+                      onChange={(e) =>
+                        patchSw({ excludedSkillDamagePct: numVal(e.target.value) })
+                      }
+                    />
+                  </div>
+                  <div className="ms-stat-row">
+                    <label htmlFor="cp-ex-boss">Skill Boss%</label>
+                    <input
+                      id="cp-ex-boss"
+                      type="number"
+                      step="0.1"
+                      className="input mono"
+                      value={effectiveSw.excludedSkillBossDamagePct ?? 0}
+                      onChange={(e) =>
+                        patchSw({ excludedSkillBossDamagePct: numVal(e.target.value) })
+                      }
+                    />
+                  </div>
+                  <div className="ms-stat-row">
+                    <label htmlFor="cp-ex-cd">Skill CritDmg%</label>
+                    <input
+                      id="cp-ex-cd"
+                      type="number"
+                      step="0.01"
+                      className="input mono"
+                      value={effectiveSw.excludedSkillCritDamagePct ?? 0}
+                      onChange={(e) =>
+                        patchSw({ excludedSkillCritDamagePct: numVal(e.target.value) })
+                      }
+                    />
+                  </div>
+                  <div className="ms-stat-row">
+                    <label htmlFor="cp-fd">CP FD% (Heroic=45)</label>
+                    <input
+                      id="cp-fd"
+                      type="number"
+                      step="0.01"
+                      className="input mono"
+                      value={effectiveSw.cpFinalDamagePct ?? 45}
+                      onChange={(e) =>
+                        patchSw({ cpFinalDamagePct: numVal(e.target.value) })
+                      }
+                    />
+                  </div>
+                </div>
+
+                <div className="divider" />
+
+                <div className="panel-header" style={{ marginBottom: 8 }}>
+                  <div>
+                    <h3 style={{ fontSize: 13 }}>Weapon Bow-ATT Conversion</h3>
+                    <div className="panel-subtitle">
+                      Auto-synced from your equipped weapon ({equippedWeapon?.name ?? 'None'})
+                    </div>
+                  </div>
+                  {cpEval?.bowConversion && (
+                    <span className="badge badge-gold mono">
+                      Weapon {cpEval.bowConversion.weaponTotalAtt} → Bow{' '}
+                      {cpEval.bowConversion.bowTotalAtt} (
+                      {formatSignedInt(cpEval.bowConversion.attDelta)} {attLabel})
+                    </span>
+                  )}
+                </div>
+
+                <div className="field-row">
+                  <div className="field">
+                    <label htmlFor="bow-tier-select">Equivalent Bow Tier</label>
+                    <select
+                      id="bow-tier-select"
+                      className="select"
+                      value={effectiveSw.weaponConversion?.bowBaseAtt ?? 276}
+                      onChange={(e) =>
+                        patchWeaponConv({ bowBaseAtt: numVal(e.target.value, 276) })
+                      }
+                    >
+                      {BOW_TIER_PRESETS.map((b) => (
+                        <option key={b.id} value={b.bowBaseAtt}>
+                          {b.label} — {b.bowBaseAtt} Base ATT
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label htmlFor="bow-custom-delta">Manual Bow Δ ATT</label>
+                    <input
+                      id="bow-custom-delta"
+                      type="number"
+                      className="input mono input-num"
+                      placeholder="Auto"
+                      value={effectiveSw.weaponConversion?.manualAttDeltaOverride ?? ''}
+                      onChange={(e) =>
+                        patchWeaponConv({
+                          manualAttDeltaOverride:
+                            e.target.value === '' ? undefined : numVal(e.target.value),
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="field">
+                    <label htmlFor="wep-const-ratio">Weapon Constant Ratio</label>
+                    <input
+                      id="wep-const-ratio"
+                      type="number"
+                      step="0.001"
+                      className="input mono"
+                      style={{ width: 92 }}
+                      value={effectiveSw.weaponConstantRatio ?? 1.0}
+                      onChange={(e) =>
+                        patchSw({ weaponConstantRatio: numVal(e.target.value, 1.0) })
+                      }
+                    />
+                  </div>
+                </div>
+              </>
+            )}
           </section>
         </div>
       </div>

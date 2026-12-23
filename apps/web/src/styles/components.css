@@ -418,6 +418,134 @@
   background: rgba(7, 9, 14, 0.85);
 }
 
+/* MapleScouter-style 3x3 Base / % / Not Applied table */
+.scouter-table-wrap {
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(10, 13, 20, 0.72);
+  overflow: hidden;
+  margin-bottom: 14px;
+}
+
+.scouter-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+.scouter-table th {
+  font-size: 11px;
+  font-weight: 600;
+  color: #94a3b8;
+  text-align: right;
+  padding: 7px 8px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
+  background: rgba(255, 255, 255, 0.025);
+}
+
+.scouter-table th:first-child {
+  text-align: left;
+  width: 22%;
+}
+
+.scouter-table th:last-child {
+  width: 18%;
+}
+
+.scouter-table td {
+  padding: 6px 6px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+  vertical-align: middle;
+}
+
+.scouter-table tr:last-child td {
+  border-bottom: none;
+}
+
+.scouter-table td:first-child {
+  padding-left: 10px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #e2e8f0;
+  white-space: nowrap;
+}
+
+.scouter-table .input {
+  width: 100%;
+  min-width: 0;
+  text-align: right;
+  padding: 4px 7px;
+  min-height: 28px;
+  font-size: 12.5px;
+  background: rgba(6, 8, 13, 0.9);
+}
+
+.scouter-table .scouter-total {
+  text-align: right;
+  padding-right: 10px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--accent-gold);
+  white-space: nowrap;
+}
+
+.scouter-table .scouter-na {
+  text-align: center;
+  color: var(--ink-muted);
+  font-size: 12px;
+}
+
+.buff-toggle-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.buff-toggle-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: rgba(12, 15, 22, 0.65);
+  color: #cbd5e1;
+  cursor: pointer;
+  text-align: left;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.buff-toggle-card:hover {
+  border-color: rgba(217, 155, 56, 0.45);
+}
+
+.buff-toggle-card.active {
+  border-color: rgba(245, 158, 11, 0.7);
+  background: rgba(245, 158, 11, 0.12);
+  color: #fef3c7;
+}
+
+.buff-toggle-title {
+  font-size: 12px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+}
+
+.buff-toggle-sub {
+  font-size: 10.5px;
+  color: #94a3b8;
+}
+
+.buff-toggle-card.active .buff-toggle-sub {
+  color: #fde68a;
+}
+
 .equiv-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
