@@ -174,10 +174,12 @@ export interface StatWindowInput {
   readonly excludedSkillCritDamagePct?: number;
 
   /**
-   * Direct CP-eligible Final Damage % (e.g. 45 for Heroic Lv. 250+ passive, 0 for Interactive).
+   * Direct CP-eligible Final Damage % (e.g. 45 for Heroic Lv. 250+ passive, 59.5 with Genesis Tanadian Ruin, 0 for Interactive).
    * If omitted and excludedSkillFdSources is supplied, derived by dividing them out of finalDamagePct.
    */
   readonly cpFinalDamagePct?: number;
+  /** Whether the character has liberated a Genesis Weapon (Tanadian Ruin +10% FD counts in Combat Power). */
+  readonly genesisLiberated?: boolean;
   readonly excludedSkillFdSources?: readonly number[];
 
   // Optional direct CP-eligible overrides if user already read exact CP totals
@@ -262,16 +264,20 @@ function getStatValueFromWindow(sw: StatWindowInput, stat: StatType): number {
 export function getDefaultCpFinalDamagePct(
   serverMode: 'quanah' | 'heroic',
   level: number,
+  genesisLiberated = false,
 ): number {
-  // Both GMS Heroic and Quanah (Heroic-based) apply the Heroic Passive FD% tier to Combat Power
+  // Both GMS Heroic and Quanah (Heroic-based) apply the Heroic Passive FD% tier to Combat Power.
+  // Liberated Genesis Weapons also include Tanadian Ruin (+10% FD, multiplicative) in Combat Power.
+  let basePct = 0;
   if (serverMode === 'heroic' || serverMode === 'quanah') {
-    if (level >= 250) return 45;
-    if (level >= 200) return 35;
-    if (level >= 150) return 25;
-    if (level >= 100) return 20;
-    return 15;
+    if (level >= 250) basePct = 45;
+    else if (level >= 200) basePct = 35;
+    else if (level >= 150) basePct = 25;
+    else if (level >= 100) basePct = 20;
+    else basePct = 15;
   }
-  return 0;
+  if (!genesisLiberated) return basePct;
+  return Number((((1 + basePct / 100) * 1.1 - 1) * 100).toFixed(4));
 }
 
 function computeCpStatFactor(
@@ -471,7 +477,13 @@ export function computeExactCombatPower(
     cpFinalDamageMultiplier = Math.max(0, mult);
   } else {
     cpFinalDamageMultiplier =
-      1 + getDefaultCpFinalDamagePct(input.serverMode, input.level) / 100;
+      1 +
+      getDefaultCpFinalDamagePct(
+        input.serverMode,
+        input.level,
+        Boolean(input.genesisLiberated),
+      ) /
+        100;
   }
   const cpFinalDamagePct = (cpFinalDamageMultiplier - 1) * 100;
 

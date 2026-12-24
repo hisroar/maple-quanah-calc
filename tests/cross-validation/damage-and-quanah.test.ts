@@ -14,6 +14,7 @@ import {
   computeFinalDamageGainPct,
   computeRelativeDps,
   computeStatEquivalences,
+  getDefaultCpFinalDamagePct,
   type CharacterSnapshot,
   type StatWindowInput,
 } from '@maple-opt/damage-core';
@@ -198,7 +199,67 @@ describe('Damage Core, Exact Combat Power & Quanah Rules Cross-Validation', () =
       `Expected ~464,647,375 range, got ${b281Eval.maxDamageRange}`,
     );
 
-    // 5. Stat Window Snapshot Anchoring reproduces exact displayed STR & ATT with zero drift
+    // 5. Liberated Genesis Gram (Tanadian Ruin +10% FD) & Skill STR% exclusion verification
+    assert.equal(getDefaultCpFinalDamagePct('quanah', 281, false), 45);
+    assert.equal(getDefaultCpFinalDamagePct('quanah', 281, true), 59.5);
+    const badgerGenWindow: StatWindowInput = {
+      classId: 'erel_light',
+      level: 281,
+      serverMode: 'quanah',
+      observedCombatPower: 217_243_111,
+      observedMaxDamageRange: 588_469_605,
+      str: 64_880,
+      dex: 6_848,
+      int: 3_779,
+      luk: 4_465,
+      hp: 90_901,
+      baseMainStat: 10_215,
+      baseSecondaryStat: 3_022,
+      baseAttack: 3_460,
+      mainStatPct: 333,
+      secondaryStatPct: 120,
+      allStatPct: 0,
+      unaffectedMainStat: 20_650,
+      unaffectedSecondaryStat: 200,
+      attack: 7_439,
+      attackPct: 115,
+      damagePct: 129.5,
+      bossDamagePct: 448.0,
+      critRatePct: 107,
+      critDamagePct: 175.5,
+      iedPct: 97.34,
+      finalDamagePct: 768.48,
+      excludedSkillBaseMainStat: 528,
+      excludedSkillMainStatPct: 7,
+      excludedSkillBaseSecondaryStat: 231,
+      excludedSkillFlatAttack: 386,
+      excludedSkillAttackPct: 40,
+      excludedSkillDamagePct: 81,
+      excludedSkillBossDamagePct: 110,
+      excludedSkillCritDamagePct: 96,
+      genesisLiberated: true,
+      weaponConversion: {
+        itemLevel: 200,
+        stars: 22,
+        weaponBaseAtt: 340,
+        weaponSfAtt: 228,
+        weaponFlameAtt: 163,
+        isFlameAdvantaged: true,
+        bowBaseAtt: 318,
+      },
+    };
+    const bGenEval = computeExactCombatPower(badgerGenWindow);
+    // Exact pre-% + %Skill STR subtraction: floor((10215-528)*(1+(333-7)/100))+20650 = 61,916
+    assert.equal(bGenEval.cpMainStat, 61_916);
+    assert.equal(bGenEval.cpSecondaryStat, 6_340);
+    assert.equal(bGenEval.cpBowAttDelta, -39);
+    assert.ok(Math.abs(bGenEval.cpFinalDamageMultiplier - 1.595) < 1e-9);
+    assert.ok(
+      Math.abs(bGenEval.maxDamageRange - 588_469_605) / 588_469_605 < 1e-4,
+      `Expected ~588,469,605 range, got ${bGenEval.maxDamageRange}`,
+    );
+
+    // 6. Stat Window Snapshot Anchoring reproduces exact displayed STR & ATT with zero drift
     const anchoredSnap = buildSnapshotFromStatWindow(badgerWindow);
     const effAnchored = computeEffectiveStat(anchoredSnap, getClassProfile('erel_light'));
     assert.ok(Math.abs(effAnchored.byStat.STR - 53_512) < 1e-6);

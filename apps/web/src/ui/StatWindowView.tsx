@@ -5,9 +5,10 @@ import {
   getClassProfile,
   inferBowBaseAttack,
 } from '@maple-opt/rate-data';
-import type {
-  CombatBuffsConfig,
-  StatWindowInput,
+import {
+  getDefaultCpFinalDamagePct,
+  type CombatBuffsConfig,
+  type StatWindowInput,
 } from '@maple-opt/damage-core';
 import {
   ANGELIC_BUSTER_HEROIC_PRESET,
@@ -245,6 +246,63 @@ export function StatWindowView({
         ...patch,
       },
     });
+  };
+
+  const baseHeroicCpFdPct = getDefaultCpFinalDamagePct(
+    charState.serverMode,
+    effectiveSw.level,
+    false,
+  );
+  const genesisCpFdPct = getDefaultCpFinalDamagePct(
+    charState.serverMode,
+    effectiveSw.level,
+    true,
+  );
+  const currentCpFdPct = effectiveSw.cpFinalDamagePct ?? baseHeroicCpFdPct;
+  const isGenesisCpFd =
+    Boolean(effectiveSw.genesisLiberated) ||
+    Math.abs(currentCpFdPct - genesisCpFdPct) < 0.05;
+
+  const handleToggleGenesisCpFd = () => {
+    const nextGen = !isGenesisCpFd;
+    patchSw({
+      genesisLiberated: nextGen,
+      cpFinalDamagePct: nextGen ? genesisCpFdPct : baseHeroicCpFdPct,
+    });
+  };
+
+  const handleApplyErelQuanahSelfBuffed = () => {
+    patchSw({
+      excludedSkillBaseMainStat: 528,
+      excludedSkillMainStatPct: 7,
+      excludedSkillBaseSecondaryStat: 231,
+      excludedSkillFlatAttack: 386,
+      excludedSkillAttackPct: 40,
+      excludedSkillDamagePct: 81,
+      excludedSkillBossDamagePct: 110,
+      excludedSkillCritDamagePct: 96,
+      excludedSkillMainStat: undefined,
+      excludedSkillSecondaryStat: undefined,
+    });
+  };
+
+  const handleCalibrateBowDelta = () => {
+    const obs = effectiveSw.observedCombatPower;
+    if (!cpEval || !obs || obs <= 0 || cpEval.combatPowerRaw <= 0) return;
+    const denom =
+      0.01 *
+      cpEval.weaponConstantRatio *
+      cpEval.specialClassCpConstant *
+      cpEval.cpStatFactor *
+      cpEval.cpDamageMultiplier *
+      cpEval.cpFinalDamageMultiplier *
+      cpEval.cpCritMultiplier;
+    if (denom <= 0) return;
+    const targetEffAtt = obs / denom;
+    const attMult = Math.max(1e-6, 1 + cpEval.cpAttackPct / 100);
+    const targetRawPlusBow = targetEffAtt / attMult;
+    const targetDelta = Math.round(targetRawPlusBow - cpEval.cpRawFlatAttack);
+    patchWeaponConv({ manualAttDeltaOverride: targetDelta });
   };
 
   const handleCreateChar = () => {
@@ -1062,14 +1120,20 @@ export function StatWindowView({
                 }}
               >
                 <span className="badge mono">
-                  Skills: -{effectiveSw.excludedSkillBaseMainStat ?? 0} {primaryStat} · -
-                  {effectiveSw.excludedSkillFlatAttack ?? 0} {attLabel}
+                  Skills: -{effectiveSw.excludedSkillBaseMainStat ?? 0} {primaryStat}
+                  {(effectiveSw.excludedSkillMainStatPct ?? 0) > 0
+                    ? ` · -${effectiveSw.excludedSkillMainStatPct}% ${primaryStat}`
+                    : ''}
+                  {' · '}-{effectiveSw.excludedSkillFlatAttack ?? 0} {attLabel}
                 </span>
                 <span className="badge mono">
                   -{effectiveSw.excludedSkillAttackPct ?? 0}% {attLabel} · -
                   {effectiveSw.excludedSkillDamagePct ?? 0}% Dmg · -
                   {effectiveSw.excludedSkillBossDamagePct ?? 0}% Boss · -
                   {effectiveSw.excludedSkillCritDamagePct ?? 0}% CD
+                </span>
+                <span className={`badge mono ${isGenesisCpFd ? 'badge-emerald' : ''}`}>
+                  CP FD: {currentCpFdPct.toFixed(1)}%{isGenesisCpFd ? ' (Genesis)' : ''}
                 </span>
                 {cpEval?.bowConversion && (
                   <span className="badge badge-gold mono">
@@ -1081,6 +1145,56 @@ export function StatWindowView({
 
             {showCpExclusions && (
               <>
+                <div
+                  style={{
+                    display: 'flex',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    marginBottom: 12,
+                    alignItems: 'center',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${isGenesisCpFd ? 'btn-primary' : ''}`}
+                    onClick={handleToggleGenesisCpFd}
+                    title={`Toggle Genesis Weapon Tanadian Ruin (+10% FD): ${baseHeroicCpFdPct}% vs ${genesisCpFdPct}%`}
+                  >
+                    {isGenesisCpFd
+                      ? `✓ Genesis Liberated (${genesisCpFdPct}% CP FD)`
+                      : `Genesis Liberated (+10% FD → ${genesisCpFdPct}%)`}
+                  </button>
+                  {charState.serverMode === 'quanah' && charState.classId === 'erel_light' && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={handleApplyErelQuanahSelfBuffed}
+                      title="Fill verified self-buffed Erel Quanah + maxed 8/8 Hologram + EU build Skills exclusions"
+                    >
+                      Apply Erel Quanah Self-Buffed
+                    </button>
+                  )}
+                  {effectiveSw.observedCombatPower && effectiveSw.observedCombatPower > 0 && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={handleCalibrateBowDelta}
+                      title="Solve exact Manual Bow Δ ATT so Computed CP anchors to your Observed In-Game CP"
+                    >
+                      Calibrate Bow Δ to Observed CP
+                    </button>
+                  )}
+                  {effectiveSw.weaponConversion?.manualAttDeltaOverride !== undefined && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => patchWeaponConv({ manualAttDeltaOverride: undefined })}
+                    >
+                      Reset Auto Bow Δ
+                    </button>
+                  )}
+                </div>
+
                 <div className="ms-stat-grid">
                   <div className="ms-stat-row">
                     <label htmlFor="cp-ex-main">Skill Base {primaryStat}</label>
@@ -1093,6 +1207,20 @@ export function StatWindowView({
                         patchSw({
                           excludedSkillBaseMainStat: numVal(e.target.value),
                           excludedSkillMainStat: undefined,
+                        })
+                      }
+                    />
+                  </div>
+                  <div className="ms-stat-row">
+                    <label htmlFor="cp-ex-main-pct">Skill {primaryStat}%</label>
+                    <input
+                      id="cp-ex-main-pct"
+                      type="number"
+                      className="input mono"
+                      value={effectiveSw.excludedSkillMainStatPct ?? 0}
+                      onChange={(e) =>
+                        patchSw({
+                          excludedSkillMainStatPct: numVal(e.target.value),
                         })
                       }
                     />
@@ -1176,16 +1304,20 @@ export function StatWindowView({
                     />
                   </div>
                   <div className="ms-stat-row">
-                    <label htmlFor="cp-fd">CP FD% (Heroic=45)</label>
+                    <label htmlFor="cp-fd">CP FD% (45 / 59.5 Gen)</label>
                     <input
                       id="cp-fd"
                       type="number"
                       step="0.01"
                       className="input mono"
-                      value={effectiveSw.cpFinalDamagePct ?? 45}
-                      onChange={(e) =>
-                        patchSw({ cpFinalDamagePct: numVal(e.target.value) })
-                      }
+                      value={currentCpFdPct}
+                      onChange={(e) => {
+                        const nextFd = numVal(e.target.value);
+                        patchSw({
+                          cpFinalDamagePct: nextFd,
+                          genesisLiberated: Math.abs(nextFd - genesisCpFdPct) < 0.05,
+                        });
+                      }}
                     />
                   </div>
                 </div>
