@@ -128,23 +128,52 @@ describe('Damage Core, Exact Combat Power & Quanah Rules Cross-Validation', () =
     assert.equal(exactEval.diagnostics?.diff, 0);
     assert.equal(exactEval.diagnostics?.isExactMatch, true);
 
-    // 3. Weapon Bow-conversion check (live Lv.160 21★ Libae Gram base 295 -> Bow base 276)
-    const conv = computeWeaponBowConversion({
+    // 3. Weapon Bow-conversion check (verified to Diff=0 across Lv.160 Libae & Lv.200 Genesis Gram)
+    const convLib21 = computeWeaponBowConversion({
       itemLevel: 160,
       stars: 21,
       weaponBaseAtt: 295,
       weaponSfAtt: 175,
       weaponFlameAtt: 118,
       isFlameAdvantaged: true,
+      bowBaseAtt: 192,
+    });
+    assert.equal(convLib21.inferredFlameTier, 6);
+    assert.equal(convLib21.bowSfAtt, 140);
+    assert.equal(convLib21.bowFlameAtt, 77);
+    assert.equal(convLib21.attDelta, -179);
+
+    const convLib2 = computeWeaponBowConversion({
+      itemLevel: 160,
+      stars: 2,
+      weaponBaseAtt: 295,
+      weaponSfAtt: 13,
+      weaponFlameAtt: 0,
+      isFlameAdvantaged: true,
+      bowBaseAtt: 192,
+    });
+    assert.equal(convLib2.attDelta, -108);
+
+    const convGen22 = computeWeaponBowConversion({
+      itemLevel: 200,
+      stars: 22,
+      weaponBaseAtt: 340,
+      weaponSfAtt: 228,
+      weaponFlameAtt: 163,
+      isFlameAdvantaged: true,
       bowBaseAtt: 276,
     });
-    assert.equal(conv.inferredFlameTier, 6);
-    assert.equal(conv.bowSfAtt, 168);
-    assert.equal(conv.bowFlameAtt, 111);
-    assert.equal(conv.attDelta, -33);
+    assert.equal(convGen22.attDelta, -116);
 
-    // 4. Badger1 Lv.281 unbuffed town hover-tooltip pre-% Base exclusion verification
-    const badger281Window: StatWindowInput = {
+    // 4. Verified Quanah vs Heroic default CP FD% (Quanah excludes Heroic passive; Tanadian Ruin +10% applies in both)
+    assert.equal(getDefaultCpFinalDamagePct('quanah', 281, false), 0);
+    assert.equal(getDefaultCpFinalDamagePct('quanah', 281, true), 10);
+    assert.equal(getDefaultCpFinalDamagePct('heroic', 281, false), 45);
+    assert.equal(getDefaultCpFinalDamagePct('heroic', 281, true), 59.5);
+
+    // 5. Exact Diff === 0 verification across ALL live Badger1 Quanah screenshots
+    // (a) Dec 22 unbuffed 21★ Libae Gram: 144,304,438
+    const badgerDec22: StatWindowInput = {
       classId: 'erel_light',
       level: 281,
       serverMode: 'quanah',
@@ -171,14 +200,14 @@ describe('Damage Core, Exact Combat Power & Quanah Rules Cross-Validation', () =
       critDamagePct: 166.5,
       iedPct: 97.31,
       finalDamagePct: 670.16,
-      excludedSkillBaseMainStat: 514,
-      excludedSkillBaseSecondaryStat: 231,
-      excludedSkillFlatAttack: 275,
+      excludedSkillBaseMainStat: 384,
+      excludedSkillBaseSecondaryStat: 101,
+      excludedSkillFlatAttack: 195,
       excludedSkillAttackPct: 40,
       excludedSkillDamagePct: 50,
-      excludedSkillBossDamagePct: 110,
-      excludedSkillCritDamagePct: 89,
-      cpFinalDamagePct: 45,
+      excludedSkillBossDamagePct: 20,
+      excludedSkillCritDamagePct: 59,
+      genesisLiberated: false,
       weaponConversion: {
         itemLevel: 160,
         stars: 21,
@@ -186,22 +215,85 @@ describe('Damage Core, Exact Combat Power & Quanah Rules Cross-Validation', () =
         weaponSfAtt: 175,
         weaponFlameAtt: 118,
         isFlameAdvantaged: true,
-        bowBaseAtt: 276,
+        bowBaseAtt: 192,
       },
     };
-    const b281Eval = computeExactCombatPower(badger281Window);
-    // Exact pre-% Skill Base subtraction: floor((9962-514)*4.15)+20450 = 59,659; floor((2896-231)*2.19)+200 = 6,036
-    assert.equal(b281Eval.cpMainStat, 59_659);
-    assert.equal(b281Eval.cpSecondaryStat, 6_036);
-    assert.equal(b281Eval.cpBowAttDelta, -33);
-    assert.ok(
-      Math.abs(b281Eval.maxDamageRange - 464_647_375) / 464_647_375 < 1e-4,
-      `Expected ~464,647,375 range, got ${b281Eval.maxDamageRange}`,
-    );
+    const bDec22Eval = computeExactCombatPower(badgerDec22);
+    assert.equal(bDec22Eval.combatPower, 144_304_438);
+    assert.equal(bDec22Eval.diagnostics?.diff, 0);
+    assert.ok(Math.abs(bDec22Eval.maxDamageRange - 464_647_375) / 464_647_375 < 1e-4);
 
-    // 5. Liberated Genesis Gram (Tanadian Ruin +10% FD) & Skill STR% exclusion verification
-    assert.equal(getDefaultCpFinalDamagePct('quanah', 281, false), 45);
-    assert.equal(getDefaultCpFinalDamagePct('quanah', 281, true), 59.5);
+    // (b) Dec 23 self-buffed 21★ Libae Gram (post-Berserked expiry): 138,155,679
+    const badgerDec23: StatWindowInput = {
+      ...badgerDec22,
+      observedCombatPower: 138_155_679,
+      str: 60_589,
+      dex: 6_123,
+      baseMainStat: 9_838,
+      baseSecondaryStat: 2_794,
+      baseAttack: 3_190,
+      mainStatPct: 308,
+      secondaryStatPct: 112,
+      allStatPct: 0,
+      attack: 7_975,
+      damagePct: 129.5,
+      critDamagePct: 175.5,
+      excludedSkillBaseMainStat: 398,
+      excludedSkillFlatAttack: 230,
+      excludedSkillDamagePct: 81,
+      excludedSkillCritDamagePct: 68,
+    };
+    assert.equal(computeExactCombatPower(badgerDec23).diagnostics?.diff, 0);
+
+    // (c) Dec 24 2★ Libae Gram (DCO off, +46 ATT & +7% STR Acumen): 138,617,532
+    const badgerLib2: StatWindowInput = {
+      classId: 'erel_light',
+      level: 281,
+      serverMode: 'quanah',
+      observedCombatPower: 138_617_532,
+      str: 66_171,
+      dex: 6_726,
+      int: 3_891,
+      luk: 4_570,
+      hp: 90_474,
+      baseMainStat: 10_049,
+      baseSecondaryStat: 2_801,
+      baseAttack: 3_035,
+      mainStatPct: 353,
+      secondaryStatPct: 133,
+      allStatPct: 0,
+      unaffectedMainStat: 20_650,
+      unaffectedSecondaryStat: 200,
+      attack: 6_434,
+      attackPct: 112,
+      damagePct: 128.5,
+      bossDamagePct: 338.0,
+      critRatePct: 107,
+      critDamagePct: 175.5,
+      iedPct: 97.76,
+      finalDamagePct: 736.9,
+      excludedSkillBaseMainStat: 398,
+      excludedSkillMainStatPct: 0,
+      excludedSkillBaseSecondaryStat: 101,
+      excludedSkillFlatAttack: 228,
+      excludedSkillAttackPct: 40,
+      excludedSkillDamagePct: 80,
+      excludedSkillBossDamagePct: 20,
+      excludedSkillCritDamagePct: 68,
+      genesisLiberated: false,
+      weaponConversion: {
+        itemLevel: 160,
+        stars: 2,
+        weaponBaseAtt: 295,
+        weaponSfAtt: 13,
+        weaponFlameAtt: 0,
+        isFlameAdvantaged: true,
+        bowBaseAtt: 192,
+      },
+    };
+    assert.equal(computeExactCombatPower(badgerLib2).diagnostics?.diff, 0);
+
+    // (d) Dec 24 22★ Liberated Genesis Gram + all 4 live probe steps: Diff === 0 on all 5!
     const badgerGenWindow: StatWindowInput = {
       classId: 'erel_light',
       level: 281,
@@ -229,14 +321,14 @@ describe('Damage Core, Exact Combat Power & Quanah Rules Cross-Validation', () =
       critDamagePct: 175.5,
       iedPct: 97.34,
       finalDamagePct: 768.48,
-      excludedSkillBaseMainStat: 528,
-      excludedSkillMainStatPct: 7,
-      excludedSkillBaseSecondaryStat: 231,
-      excludedSkillFlatAttack: 386,
+      excludedSkillBaseMainStat: 398,
+      excludedSkillMainStatPct: 0,
+      excludedSkillBaseSecondaryStat: 101,
+      excludedSkillFlatAttack: 230,
       excludedSkillAttackPct: 40,
       excludedSkillDamagePct: 81,
-      excludedSkillBossDamagePct: 110,
-      excludedSkillCritDamagePct: 96,
+      excludedSkillBossDamagePct: 20,
+      excludedSkillCritDamagePct: 68,
       genesisLiberated: true,
       weaponConversion: {
         itemLevel: 200,
@@ -245,18 +337,59 @@ describe('Damage Core, Exact Combat Power & Quanah Rules Cross-Validation', () =
         weaponSfAtt: 228,
         weaponFlameAtt: 163,
         isFlameAdvantaged: true,
-        bowBaseAtt: 318,
+        bowBaseAtt: 276,
       },
     };
     const bGenEval = computeExactCombatPower(badgerGenWindow);
-    // Exact pre-% + %Skill STR subtraction: floor((10215-528)*(1+(333-7)/100))+20650 = 61,916
-    assert.equal(bGenEval.cpMainStat, 61_916);
-    assert.equal(bGenEval.cpSecondaryStat, 6_340);
-    assert.equal(bGenEval.cpBowAttDelta, -39);
-    assert.ok(Math.abs(bGenEval.cpFinalDamageMultiplier - 1.595) < 1e-9);
-    assert.ok(
-      Math.abs(bGenEval.maxDamageRange - 588_469_605) / 588_469_605 < 1e-4,
-      `Expected ~588,469,605 range, got ${bGenEval.maxDamageRange}`,
+    assert.equal(bGenEval.combatPower, 217_243_111);
+    assert.equal(bGenEval.diagnostics?.diff, 0);
+    assert.equal(bGenEval.cpBowAttDelta, -116);
+    assert.ok(Math.abs(bGenEval.cpFinalDamageMultiplier - 1.1) < 1e-9);
+    assert.ok(Math.abs(bGenEval.maxDamageRange - 588_469_605) / 588_469_605 < 1e-4);
+
+    // Step 1 (+30 Unaffected STR Hyper Stat): 217,343,665
+    assert.equal(
+      computeExactCombatPower({
+        ...badgerGenWindow,
+        observedCombatPower: 217_343_665,
+        str: 64_910,
+        unaffectedMainStat: 20_680,
+      }).diagnostics?.diff,
+      0,
+    );
+    // Step 2 (+3% Boss Damage Hyper Stat): 218,474,682
+    const step2Window: StatWindowInput = {
+      ...badgerGenWindow,
+      observedCombatPower: 218_474_682,
+      str: 64_910,
+      unaffectedMainStat: 20_680,
+      bossDamagePct: 451.0,
+    };
+    assert.equal(computeExactCombatPower(step2Window).diagnostics?.diff, 0);
+    // Step 3 (Gold Knight Emblem unequipped: -10 STR, -10 DEX, -2 ATT, -18% ATT): 195,714,914
+    assert.equal(
+      computeExactCombatPower({
+        ...step2Window,
+        observedCombatPower: 195_714_914,
+        baseMainStat: 10_205,
+        baseSecondaryStat: 3_012,
+        baseAttack: 3_458,
+        attackPct: 97,
+      }).diagnostics?.diff,
+      0,
+    );
+    // Step 4 ([Hologram] Total Control unequipped: -125 STR/DEX, -69 ATT, -13% STR, -10% DEX): 207,232,856
+    assert.equal(
+      computeExactCombatPower({
+        ...step2Window,
+        observedCombatPower: 207_232_856,
+        baseMainStat: 10_090,
+        baseSecondaryStat: 2_897,
+        mainStatPct: 320,
+        secondaryStatPct: 110,
+        baseAttack: 3_391,
+      }).diagnostics?.diff,
+      0,
     );
 
     // 6. Stat Window Snapshot Anchoring reproduces exact displayed STR & ATT with zero drift

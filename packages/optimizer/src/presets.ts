@@ -497,16 +497,18 @@ export const EREL_QUANAH_PRESET: CharacterState = {
     iedPct: 97.31,
     finalDamagePct: 670.16,
     cdrHatSec: 0,
-    // Exact Stat Window hover exclusions (Job/V-Matrix/Link + Quanah Buff + Hologram Skills;
-    // Erda Link, Mapae Power Module, and Inspector Acumen stay INCLUDED in Quanah CP)
-    excludedSkillBaseMainStat: 514,
-    excludedSkillBaseSecondaryStat: 231,
-    excludedSkillFlatAttack: 275,
+    // Exact verified Diff=0 Quanah CP exclusions (Quanah World buff, Inspector Acumen,
+    // and +30/+30/+20% event passive COUNT in CP; [Hologram] skills, Erel passives/buffs,
+    // and Heroic passive FD% do NOT count in Quanah CP)
+    excludedSkillBaseMainStat: 384,
+    excludedSkillMainStatPct: 0,
+    excludedSkillBaseSecondaryStat: 101,
+    excludedSkillFlatAttack: 195,
     excludedSkillAttackPct: 40,
     excludedSkillDamagePct: 50,
-    excludedSkillBossDamagePct: 110,
-    excludedSkillCritDamagePct: 89,
-    cpFinalDamagePct: 45,
+    excludedSkillBossDamagePct: 20,
+    excludedSkillCritDamagePct: 59,
+    cpFinalDamagePct: 0,
     combatBuffs: {
       enabled: false,
       guildSkills: true,

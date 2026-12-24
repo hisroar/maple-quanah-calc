@@ -272,17 +272,22 @@ export function StatWindowView({
   };
 
   const handleApplyErelQuanahSelfBuffed = () => {
+    const equippedIsGen =
+      equippedWeapon?.name.toLowerCase().includes('genesis') ?? isGenesisCpFd;
     patchSw({
-      excludedSkillBaseMainStat: 528,
-      excludedSkillMainStatPct: 7,
-      excludedSkillBaseSecondaryStat: 231,
-      excludedSkillFlatAttack: 386,
+      excludedSkillBaseMainStat: 398,
+      excludedSkillMainStatPct: 0,
+      excludedSkillBaseSecondaryStat: 101,
+      excludedSkillFlatAttack: 230,
       excludedSkillAttackPct: 40,
       excludedSkillDamagePct: 81,
-      excludedSkillBossDamagePct: 110,
-      excludedSkillCritDamagePct: 96,
+      excludedSkillBossDamagePct: 20,
+      excludedSkillCritDamagePct: 68,
       excludedSkillMainStat: undefined,
       excludedSkillSecondaryStat: undefined,
+      genesisLiberated: equippedIsGen,
+      cpFinalDamagePct: equippedIsGen ? genesisCpFdPct : baseHeroicCpFdPct,
+      weaponConversion: undefined,
     });
   };
 
@@ -1304,7 +1309,9 @@ export function StatWindowView({
                     />
                   </div>
                   <div className="ms-stat-row">
-                    <label htmlFor="cp-fd">CP FD% (45 / 59.5 Gen)</label>
+                    <label htmlFor="cp-fd">
+                      CP FD% ({baseHeroicCpFdPct} / {genesisCpFdPct} Gen)
+                    </label>
                     <input
                       id="cp-fd"
                       type="number"

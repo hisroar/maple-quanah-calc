@@ -15,11 +15,9 @@ export interface BowTierPreset {
  */
 export const BOW_TIER_PRESETS: readonly BowTierPreset[] = [
   { id: 'destiny', label: 'Destiny (Lv. 250)', itemLevel: 250, bowBaseAtt: 349, isFlameAdvantaged: true },
-  { id: 'genesis', label: 'Genesis (Lv. 200)', itemLevel: 200, bowBaseAtt: 318, isFlameAdvantaged: true },
-  { id: 'libae', label: 'Libae Supercharged (Lv. 160)', itemLevel: 160, bowBaseAtt: 276, isFlameAdvantaged: true },
-  { id: 'arcane', label: 'Arcane Umbra (Lv. 200)', itemLevel: 200, bowBaseAtt: 276, isFlameAdvantaged: true },
-  { id: 'absolab', label: 'AbsoLab (Lv. 160)', itemLevel: 160, bowBaseAtt: 192, isFlameAdvantaged: true },
-  { id: 'sweetwater', label: 'Sweetwater (Lv. 160)', itemLevel: 160, bowBaseAtt: 192, isFlameAdvantaged: false },
+  { id: 'genesis', label: 'Genesis (Lv. 200 Standard)', itemLevel: 200, bowBaseAtt: 318, isFlameAdvantaged: true },
+  { id: 'arcane', label: 'Arcane / Genesis Gram & Ren (Lv. 200)', itemLevel: 200, bowBaseAtt: 276, isFlameAdvantaged: true },
+  { id: 'libae', label: 'Libae Supercharged / AbsoLab (Lv. 160)', itemLevel: 160, bowBaseAtt: 192, isFlameAdvantaged: true },
   { id: 'fafnir', label: 'Fafnir / CRA (Lv. 150)', itemLevel: 150, bowBaseAtt: 160, isFlameAdvantaged: true },
   { id: 'utgard', label: 'Utgard / Pensalir (Lv. 140)', itemLevel: 140, bowBaseAtt: 118, isFlameAdvantaged: false },
 ];
@@ -27,8 +25,14 @@ export const BOW_TIER_PRESETS: readonly BowTierPreset[] = [
 export function inferBowBaseAttack(weaponName: string, itemLevel: number): number {
   const n = weaponName.toLowerCase();
   if (n.includes('destiny')) return 349;
-  if (n.includes('genesis')) return 318;
-  if (n.includes('libae')) return 276;
+  // Verified to Diff=0 in GMS: newer/GMS-exclusive Genesis weapons (Erel Genesis Gram,
+  // Ren Genesis Illusory Sword) fall back to the Lv. 200 Arcane Bow (276) in CP conversion.
+  if (n.includes('genesis')) {
+    if (n.includes('gram') || n.includes('illusory')) return 276;
+    return 318;
+  }
+  // Verified to Diff=0 on both 2★ (-108) and 21★ (-179): Lv. 160 Libae converts to Lv. 160 Bow (192).
+  if (n.includes('libae')) return 192;
   if (n.includes('arcane')) return 276;
   if (n.includes('absolab') || n.includes('sweetwater')) return 192;
   if (n.includes('fafnir')) return 160;

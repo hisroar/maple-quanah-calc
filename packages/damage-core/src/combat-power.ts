@@ -266,10 +266,11 @@ export function getDefaultCpFinalDamagePct(
   level: number,
   genesisLiberated = false,
 ): number {
-  // Both GMS Heroic and Quanah (Heroic-based) apply the Heroic Passive FD% tier to Combat Power.
-  // Liberated Genesis Weapons also include Tanadian Ruin (+10% FD, multiplicative) in Combat Power.
+  // GMS Heroic applies the Heroic Passive FD% tier to Combat Power.
+  // Event World: Quanah does NOT include the Heroic passive FD% in Combat Power (0% base);
+  // liberated Genesis Weapons include Tanadian Ruin (+10% FD, multiplicative) in both worlds.
   let basePct = 0;
-  if (serverMode === 'heroic' || serverMode === 'quanah') {
+  if (serverMode === 'heroic') {
     if (level >= 250) basePct = 45;
     else if (level >= 200) basePct = 35;
     else if (level >= 150) basePct = 25;
