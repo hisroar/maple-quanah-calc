@@ -298,7 +298,8 @@ export function optimizeStarForceModes(
             sp.successRate * nextJ +
             sp.destroyRate * traceJ) /
           (sp.successRate + sp.destroyRate);
-        if (val < bestVal - 1e-9) {
+        const tol = 1e-9 * Math.max(1, Math.abs(bestVal === Infinity ? val : bestVal));
+        if (val < bestVal - tol) {
           bestVal = val;
           bestMode = m;
         }
@@ -349,7 +350,7 @@ export function computeStarForcePareto(
   };
 
   const pZero = recordPolicy(0);
-  const pMax = recordPolicy(1e9);
+  const pMax = recordPolicy(Math.max(1e9, pZero.expectedCost * 1e4));
 
   const stack: Array<[StarForceOptimizeResult, StarForceOptimizeResult]> = [];
   if (policyKey(pZero.policy) !== policyKey(pMax.policy)) {
@@ -357,19 +358,52 @@ export function computeStarForcePareto(
   }
 
   // Exact divide-and-conquer slope search finds every lower-hull vertex
-  while (stack.length > 0) {
+  let guard = 0;
+  while (stack.length > 0 && guard < 256) {
+    guard += 1;
     const [left, right] = stack.pop()!;
     const dBooms = left.expectedBooms - right.expectedBooms;
     if (dBooms <= 1e-9) continue;
     const midSlope = (right.expectedCost - left.expectedCost) / dBooms;
+    if (!Number.isFinite(midSlope) || midSlope < 0) continue;
     const mid = recordPolicy(midSlope);
     const midKey = policyKey(mid.policy);
-    if (midKey !== policyKey(left.policy) && midKey !== policyKey(right.policy)) {
+    const chordVal = left.expectedCost + midSlope * left.expectedBooms;
+    const midVal = mid.expectedCost + midSlope * mid.expectedBooms;
+    const strictImprovement = midVal < chordVal - 1e-7 * Math.max(1, Math.abs(chordVal));
+    if (
+      strictImprovement &&
+      midKey !== policyKey(left.policy) &&
+      midKey !== policyKey(right.policy) &&
+      mid.expectedBooms < left.expectedBooms - 1e-9 &&
+      mid.expectedBooms > right.expectedBooms + 1e-9
+    ) {
       stack.push([left, mid], [mid, right]);
     }
   }
 
-  const hull = [...seen.values()].sort((a, b) => a.expectedCost - b.expectedCost);
+  const sorted = [...seen.values()].sort(
+    (a, b) => a.expectedCost - b.expectedCost || a.expectedBooms - b.expectedBooms,
+  );
+  // Keep strictly decreasing booms on the lower convex hull
+  const hull: StarForceOptimizeResult[] = [];
+  for (const pt of sorted) {
+    if (hull.length > 0 && pt.expectedBooms >= hull[hull.length - 1]!.expectedBooms - 1e-9) {
+      continue;
+    }
+    while (hull.length >= 2) {
+      const a = hull[hull.length - 2]!;
+      const b = hull[hull.length - 1]!;
+      const s1 = (b.expectedCost - a.expectedCost) / (a.expectedBooms - b.expectedBooms);
+      const s2 = (pt.expectedCost - b.expectedCost) / (b.expectedBooms - pt.expectedBooms);
+      if (s2 <= s1 + 1e-9 * Math.max(1, Math.abs(s1))) {
+        hull.pop();
+      } else {
+        break;
+      }
+    }
+    hull.push(pt);
+  }
 
   // Filter strictly dominated or collinear points and derive exact optimality intervals
   const result: StarForceParetoPoint[] = [];

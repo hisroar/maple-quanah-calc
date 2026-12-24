@@ -15,6 +15,9 @@ export function isDropMesoEligibleSlot(slot: EquipSlot): boolean {
 }
 
 export type StarForcePresetId =
+  | 'spare_p90'
+  | 'spare_p95'
+  | 'sanity'
   | 'auto'
   | 'no_safeguard'
   | 'safeguard_15_17'
@@ -23,6 +26,9 @@ export type StarForcePresetId =
   | 'custom';
 
 export const STARFORCE_PRESET_LABELS: Readonly<Record<StarForcePresetId, string>> = {
+  spare_p90: 'Spare-Aware P90 (≥90% within Spares)',
+  spare_p95: 'Spare-Aware P95 (≥95% within Spares)',
+  sanity: 'Sanity (Best Boom/Cost Knee)',
   auto: 'Auto (Expected Cost Optimizer)',
   no_safeguard: 'Raw Tap (Mode 1 · No Safeguard)',
   safeguard_15_17: 'Safeguard 15–17★ (Mode 4 → Mode 1)',
@@ -30,6 +36,12 @@ export const STARFORCE_PRESET_LABELS: Readonly<Record<StarForcePresetId, string>
   full_safeguard_m4: 'Full Safeguard (Mode 4 All the Way · 0% Boom)',
   custom: 'Custom (Per-Star Mode 1–4)',
 };
+
+export function isInfiniteSparesDefaultCategory(
+  category: RecommendedSpareCategory | undefined,
+): boolean {
+  return category === 'libae' || category === 'cra';
+}
 
 export type RecommendedSpareCategory =
   | 'libae'
@@ -301,6 +313,9 @@ export function resolveStarForcePresetModes(
 ): Readonly<Record<number, EnhancementMode>> | null {
   switch (preset) {
     case 'auto':
+    case 'spare_p90':
+    case 'spare_p95':
+    case 'sanity':
       return null;
     case 'no_safeguard':
       return { 15: 1, 16: 1, 17: 1, 18: 1, 19: 1, 20: 1, 21: 1 };

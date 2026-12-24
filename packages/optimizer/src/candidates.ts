@@ -19,10 +19,12 @@ import {
   computeTierUpCost,
   enumeratePotentialDistribution,
   evaluateFlameDistribution,
+  evaluatePolicySurvival,
   optimizeStarForceModes,
   simulateStarForceMonteCarlo,
   solveStarForceMarkov,
   type EnhancementRuleset,
+  type SpareCount,
 } from '@maple-opt/prob-core';
 import {
   applyStatDelta,
@@ -45,6 +47,11 @@ import {
   computeProxyCp,
   reconcileCharacterState,
 } from './reconcile.ts';
+import {
+  getEffectiveItemSfPolicy,
+  getEffectiveItemSpares,
+  resolveItemStarForcePlan,
+} from './item-spares.ts';
 import type {
   BlockedItemNotice,
   CharacterState,
@@ -323,7 +330,10 @@ function makeCandidateObject(params: {
   expectedBooms: number;
   zeroBoomProbability: number;
   sparesOwned: number;
+  sparesCount?: SpareCount;
   sparesNeeded: number;
+  survivalProbability?: number;
+  sfPolicy?: Readonly<Record<number, EnhancementMode>>;
   extraHoursFromSpares?: number;
   recommendedModeSummary: string;
   sfPresetUsed?: StarForcePresetId;
@@ -425,7 +435,10 @@ function makeCandidateObject(params: {
     zeroBoomProbability: params.zeroBoomProbability,
     farmingHours,
     sparesOwned: params.sparesOwned,
+    sparesCount: params.sparesCount,
     sparesNeeded: params.sparesNeeded,
+    survivalProbability: params.survivalProbability,
+    sfPolicy: params.sfPolicy,
     recommendedModeSummary: params.recommendedModeSummary,
     sfPresetUsed: params.sfPresetUsed,
     transfersOnWorldLeap: transfers,
@@ -743,6 +756,16 @@ export function enumerateUpgradeCandidates(
       );
 
       if (item.stars < cap) {
+        const effectiveSpares = getEffectiveItemSpares(state, item);
+        const isInfiniteSpares = effectiveSpares === 'infinite';
+        const finiteSpares = isInfiniteSpares ? Infinity : effectiveSpares;
+        const { sfPreset: effectivePreset, sfCustomModes: effectiveCustomModes } =
+          getEffectiveItemSfPolicy(state, item, isMapae ? 'auto' : caps.defaultSfPreset);
+        const isGoalPlanner =
+          effectivePreset === 'spare_p90' ||
+          effectivePreset === 'spare_p95' ||
+          effectivePreset === 'sanity';
+
         const milestoneSet = new Set<number>();
         if (item.stars < 17 && 17 <= cap) milestoneSet.add(17);
         for (const m of [18, 20, 21, 22, 23, 24, 25]) {
@@ -757,16 +780,30 @@ export function enumerateUpgradeCandidates(
         const sfCurrency = sfRuleset.currency as UpgradeCurrency;
         const sfRate = currencyRatePerHour(sfCurrency, config);
         const spareHours = getSpareHours(item, config);
-        const spareValue = spareHours * sfRate;
+        const spareValue = isInfiniteSpares ? 0 : spareHours * sfRate;
 
-        const effectivePreset: StarForcePresetId =
-          item.sfPreset ?? (isMapae ? 'auto' : caps.defaultSfPreset);
         const fixedModes = resolveStarForcePresetModes(
           effectivePreset,
-          item.sfCustomModes,
+          effectiveCustomModes,
         );
 
-        const targets = [...milestoneSet].sort((a, b) => a - b).slice(0, 3);
+        const baseTargets = [...milestoneSet].sort((a, b) => a - b).slice(0, 3);
+        const goal22 = Math.min(22, cap);
+        const targets =
+          isGoalPlanner &&
+          item.stars < goal22 &&
+          !baseTargets.includes(goal22)
+            ? [...baseTargets, goal22]
+            : baseTargets;
+
+        // Solve long-term 22★ plan once for spare-aware P90/P95 & Sanity modes
+        const longTermPlan = isGoalPlanner
+          ? resolveItemStarForcePlan(state, item, {
+              sfEvents: effectiveSfEvents,
+              farmRates: config.farmRates,
+            })
+          : null;
+
         for (const targetStar of targets) {
           let expectedCost: number;
           let expectedBooms: number;
@@ -775,8 +812,47 @@ export function enumerateUpgradeCandidates(
           let modeSummary: string;
           let mcModesByStar: Readonly<Record<number, EnhancementMode>>;
           let mcSafeguard = false;
+          let survivalProbability: number | undefined;
 
-          if (fixedModes !== null) {
+          if (isGoalPlanner && longTermPlan) {
+            const activePlan =
+              targetStar <= longTermPlan.planTargetStar
+                ? longTermPlan
+                : resolveItemStarForcePlan(state, item, {
+                    sfEvents: effectiveSfEvents,
+                    farmRates: config.farmRates,
+                    targetStarOverride: targetStar,
+                  });
+            const solvedPlan =
+              targetStar === activePlan.planTargetStar
+                ? activePlan.plan
+                : solveStarForceMarkov(sfRuleset, {
+                    itemLevel: item.itemLevel,
+                    currentStar: item.stars,
+                    targetStar,
+                    modesByStar: activePlan.policy,
+                    safeguard: false,
+                    events: effectiveSfEvents,
+                  });
+            expectedCost = solvedPlan.expectedCost;
+            expectedBooms = solvedPlan.expectedBooms;
+            expectedAttempts = solvedPlan.expectedAttempts;
+            zeroBoomProbability = solvedPlan.zeroBoomProbability;
+            mcModesByStar = activePlan.policy;
+            modeSummary = activePlan.summaryLabel;
+            survivalProbability =
+              targetStar === activePlan.planTargetStar
+                ? activePlan.plan.survivalProbability
+                : evaluatePolicySurvival(sfRuleset, {
+                    itemLevel: item.itemLevel,
+                    currentStar: item.stars,
+                    targetStar,
+                    modesByStar: activePlan.policy,
+                    safeguard: false,
+                    events: effectiveSfEvents,
+                    ownedSpares: effectiveSpares,
+                  }).survivalProbability;
+          } else if (fixedModes !== null) {
             const solvedFixed = solveStarForceMarkov(sfRuleset, {
               itemLevel: item.itemLevel,
               currentStar: item.stars,
@@ -790,6 +866,15 @@ export function enumerateUpgradeCandidates(
             expectedAttempts = solvedFixed.expectedAttempts;
             zeroBoomProbability = solvedFixed.zeroBoomProbability;
             mcModesByStar = fixedModes;
+            survivalProbability = evaluatePolicySurvival(sfRuleset, {
+              itemLevel: item.itemLevel,
+              currentStar: item.stars,
+              targetStar,
+              modesByStar: fixedModes,
+              safeguard: false,
+              events: effectiveSfEvents,
+              ownedSpares: effectiveSpares,
+            }).survivalProbability;
             if (effectivePreset === 'full_safeguard_m4') {
               modeSummary = 'Full Safeguard (Mode 4 · 0 Boom)';
             } else if (effectivePreset === 'safe_step_m3_m4') {
@@ -823,6 +908,15 @@ export function enumerateUpgradeCandidates(
                 ? Boolean(config.sfSafeguard15To17)
                 : false;
             modeSummary = summarizeModePolicy(opt.policy, item.stars, targetStar);
+            survivalProbability = evaluatePolicySurvival(sfRuleset, {
+              itemLevel: item.itemLevel,
+              currentStar: item.stars,
+              targetStar,
+              modesByStar: opt.policy,
+              safeguard: mcSafeguard,
+              events: effectiveSfEvents,
+              ownedSpares: effectiveSpares,
+            }).survivalProbability;
           }
 
           const mc = simulateStarForceMonteCarlo(
@@ -890,12 +984,12 @@ export function enumerateUpgradeCandidates(
           );
 
           if (fdGainPct > 0.001) {
-            const sparesNeeded = Math.max(
-              0,
-              Math.ceil(expectedBooms) - item.ownedSpares,
-            );
-            const excessBoomHours =
-              Math.max(0, expectedBooms - item.ownedSpares) * spareHours;
+            const sparesNeeded = isInfiniteSpares
+              ? 0
+              : Math.max(0, Math.ceil(expectedBooms) - finiteSpares);
+            const excessBoomHours = isInfiniteSpares
+              ? 0
+              : Math.max(0, expectedBooms - finiteSpares) * spareHours;
 
             candidates.push(
               makeCandidateObject({
@@ -920,8 +1014,11 @@ export function enumerateUpgradeCandidates(
                 expectedRollsOrAttempts: expectedAttempts,
                 expectedBooms,
                 zeroBoomProbability,
-                sparesOwned: item.ownedSpares,
+                sparesOwned: isInfiniteSpares ? 0 : finiteSpares,
+                sparesCount: effectiveSpares,
                 sparesNeeded,
+                survivalProbability,
+                sfPolicy: mcModesByStar,
                 extraHoursFromSpares: excessBoomHours,
                 recommendedModeSummary: modeSummary,
                 sfPresetUsed: effectivePreset,

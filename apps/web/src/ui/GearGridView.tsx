@@ -17,22 +17,33 @@ import {
   type StarForcePresetId,
   type StatType,
 } from '@maple-opt/rate-data';
+import type { SpareCount, StarForceEventFlags } from '@maple-opt/prob-core';
 import type { StatEquivalences } from '@maple-opt/damage-core';
 import {
   ANGELIC_BUSTER_HEROIC_PRESET,
   EREL_QUANAH_PRESET,
+  countSharedItemInstances,
+  formatSpareCount,
+  getEffectiveItemSfPolicy,
+  getEffectiveItemSpares,
+  resolveItemStarForcePlan,
+  updateSharedItemConfig,
   type CharacterState,
   type EquipmentItem,
   type EquipmentRole,
+  type FarmRates,
   type PotentialLineEntry,
   type ReconciledCharacter,
   type SpareCategory,
 } from '@maple-opt/optimizer';
 import { exportCharacterJson, importCharacterJson } from '../state/storage.ts';
+import { formatCurrency } from './format.ts';
 
 export interface GearGridViewProps {
   readonly charState: CharacterState;
   readonly reconciled: ReconciledCharacter;
+  readonly sfEvents?: StarForceEventFlags;
+  readonly farmRates?: FarmRates;
   readonly onUpdateChar: (next: CharacterState) => void;
 }
 
@@ -90,6 +101,9 @@ const MAPLE_EQUIP_SLOTS: readonly GridSlotDef[] = [
 ];
 
 const SF_PRESETS: readonly StarForcePresetId[] = [
+  'spare_p90',
+  'spare_p95',
+  'sanity',
   'auto',
   'no_safeguard',
   'safeguard_15_17',
@@ -437,6 +451,8 @@ function buildPresetGridLayout(
 export function GearGridView({
   charState,
   reconciled,
+  sfEvents,
+  farmRates,
   onUpdateChar,
 }: GearGridViewProps) {
   const [gridPreset, setGridPreset] = useState<GridPresetView>('bossing');
@@ -573,6 +589,26 @@ export function GearGridView({
     );
   }, [selectedItem, profile.isSoulRingOrForceShield]);
 
+  const selectedSpares: SpareCount = selectedItem
+    ? getEffectiveItemSpares(charState, selectedItem)
+    : 0;
+
+  const selectedSfPolicy = selectedItem
+    ? getEffectiveItemSfPolicy(charState, selectedItem, selectedCaps?.defaultSfPreset)
+    : undefined;
+
+  const selectedSharedCopies = selectedItem
+    ? countSharedItemInstances(charState, selectedItem)
+    : 0;
+
+  const resolvedSfPlan = useMemo(() => {
+    if (!selectedItem || !selectedCaps?.canStarForce) return null;
+    return resolveItemStarForcePlan(charState, selectedItem, {
+      sfEvents,
+      farmRates,
+    });
+  }, [charState, selectedItem, selectedCaps?.canStarForce, sfEvents, farmRates]);
+
   const updateItem = (patch: Partial<EquipmentItem>) => {
     if (!selectedItem) return;
     onUpdateChar({
@@ -581,6 +617,20 @@ export function GearGridView({
         item.id === selectedItem.id ? { ...item, ...patch } : item,
       ),
     });
+  };
+
+  const handleSetSharedSpares = (nextSpares: SpareCount) => {
+    if (!selectedItem) return;
+    onUpdateChar(
+      updateSharedItemConfig(charState, selectedItem, { spares: nextSpares }),
+    );
+  };
+
+  const handleSetSharedSfPreset = (nextPreset: StarForcePresetId) => {
+    if (!selectedItem) return;
+    onUpdateChar(
+      updateSharedItemConfig(charState, selectedItem, { sfPreset: nextPreset }),
+    );
   };
 
   const handleSelectCatalogPreset = (catalogId: string) => {
@@ -1399,18 +1449,85 @@ export function GearGridView({
                     />
                   </div>
                   <div className="field">
-                    <label htmlFor="edit-spares">Spares</label>
-                    <input
-                      id="edit-spares"
-                      type="number"
-                      min={0}
-                      className="input mono"
-                      style={{ width: 60 }}
-                      value={selectedItem.ownedSpares}
-                      onChange={(e) =>
-                        updateItem({ ownedSpares: Math.max(0, numVal(e.target.value, 0)) })
-                      }
-                    />
+                    <label htmlFor="edit-spares">
+                      Spares
+                      {selectedSharedCopies > 1 && (
+                        <span
+                          className="badge badge-gold"
+                          style={{ marginLeft: 6, padding: '0 5px', fontSize: 10 }}
+                          title="Shared across all copies of this item on this character (e.g. Bossing + Drop)"
+                        >
+                          Shared ×{selectedSharedCopies}
+                        </span>
+                      )}
+                    </label>
+                    <div className="spares-stepper">
+                      <button
+                        type="button"
+                        className="spares-step-btn"
+                        aria-label="Decrement spares"
+                        disabled={selectedSpares === 'infinite' || selectedSpares <= 0}
+                        onClick={() => {
+                          if (selectedSpares !== 'infinite' && selectedSpares > 0) {
+                            handleSetSharedSpares(selectedSpares - 1);
+                          }
+                        }}
+                      >
+                        −
+                      </button>
+                      {selectedSpares === 'infinite' ? (
+                        <span
+                          className="spares-step-inf-display"
+                          title="Infinite spares (click ∞ to enter a finite count)"
+                        >
+                          ∞
+                        </span>
+                      ) : (
+                        <input
+                          id="edit-spares"
+                          type="number"
+                          min={0}
+                          className="spares-step-input"
+                          value={selectedSpares}
+                          onChange={(e) =>
+                            handleSetSharedSpares(Math.max(0, numVal(e.target.value, 0)))
+                          }
+                        />
+                      )}
+                      <button
+                        type="button"
+                        className="spares-step-btn"
+                        aria-label="Increment spares"
+                        disabled={selectedSpares === 'infinite'}
+                        onClick={() => {
+                          if (selectedSpares !== 'infinite') {
+                            handleSetSharedSpares(selectedSpares + 1);
+                          }
+                        }}
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        className={`spares-step-btn ${selectedSpares === 'infinite' ? 'inf-active' : ''}`}
+                        aria-label="Toggle infinite spares"
+                        aria-pressed={selectedSpares === 'infinite'}
+                        title={
+                          selectedSpares === 'infinite'
+                            ? 'Switch from infinite to finite spares'
+                            : 'Set spares to ∞ (e.g. CRA / Libae)'
+                        }
+                        onClick={() =>
+                          handleSetSharedSpares(
+                            selectedSpares === 'infinite'
+                              ? Math.max(0, selectedItem.ownedSpares ?? 0)
+                              : 'infinite',
+                          )
+                        }
+                      >
+                        ∞
+                      </button>
+                    </div>
                   </div>
                 </div>
 
@@ -1502,13 +1619,20 @@ export function GearGridView({
 
                 <div className="field-row">
                   <div className="field" style={{ flex: 1 }}>
-                    <label htmlFor="edit-sf-preset">Star Force Policy</label>
+                    <label htmlFor="edit-sf-preset">
+                      Star Force Policy
+                      {selectedSharedCopies > 1 && (
+                        <span className="panel-subtitle" style={{ marginLeft: 6 }}>
+                          (shared across sets)
+                        </span>
+                      )}
+                    </label>
                     <select
                       id="edit-sf-preset"
                       className="select"
-                      value={selectedItem.sfPreset ?? selectedCaps?.defaultSfPreset ?? 'auto'}
+                      value={selectedSfPolicy?.sfPreset ?? selectedCaps?.defaultSfPreset ?? 'auto'}
                       onChange={(e) =>
-                        updateItem({ sfPreset: e.target.value as StarForcePresetId })
+                        handleSetSharedSfPreset(e.target.value as StarForcePresetId)
                       }
                     >
                       {SF_PRESETS.map((p) => (
@@ -1540,6 +1664,94 @@ export function GearGridView({
                     </select>
                   </div>
                 </div>
+
+                {/* Live Star Force Enhancement Mode Plan Preview */}
+                {resolvedSfPlan && (
+                  <div className="sf-plan-card">
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        flexWrap: 'wrap',
+                        gap: 6,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-primary)' }}>
+                          {selectedItem.stars >= resolvedSfPlan.planTargetStar
+                            ? `Star Force Target Reached (${selectedItem.stars}★)`
+                            : `SF Plan (${selectedItem.stars}★ → ${resolvedSfPlan.planTargetStar}★)`}
+                        </span>
+                        {resolvedSfPlan.compactCode && selectedItem.stars < resolvedSfPlan.planTargetStar && (
+                          <span
+                            className="badge mono"
+                            title="Enhancement Modes for 15★..21★ (Mode 1-4)"
+                          >
+                            {resolvedSfPlan.compactCode}
+                          </span>
+                        )}
+                      </div>
+                      {selectedItem.stars < resolvedSfPlan.planTargetStar && (
+                        <span
+                          className={`badge mono ${
+                            resolvedSfPlan.plan.survivalProbability >= 0.9 - 1e-9
+                              ? 'badge-emerald'
+                              : resolvedSfPlan.plan.survivalProbability >= 0.7
+                                ? 'badge-gold'
+                                : 'badge-terracotta'
+                          }`}
+                        >
+                          {resolvedSfPlan.spares === 'infinite'
+                            ? '∞ Spares'
+                            : resolvedSfPlan.plan.expectedBooms === 0
+                              ? '100% · 0 Boom'
+                              : `${(resolvedSfPlan.plan.survivalProbability * 100).toFixed(1)}% within ${formatSpareCount(resolvedSfPlan.spares)} sp`}
+                        </span>
+                      )}
+                    </div>
+
+                    {selectedItem.stars < resolvedSfPlan.planTargetStar && (
+                      <>
+                        {Object.keys(resolvedSfPlan.policy).length > 0 && (
+                          <div className="sf-mode-chips">
+                            {[15, 16, 17, 18, 19, 20, 21]
+                              .filter((s) => resolvedSfPlan.policy[s] !== undefined)
+                              .map((s) => {
+                                const m = resolvedSfPlan.policy[s]!;
+                                return (
+                                  <span
+                                    key={s}
+                                    className={`sf-mode-chip m${m}`}
+                                    title={`${s}★ → ${s + 1}★: Enhancement Mode ${m}`}
+                                  >
+                                    {s}★ M{m}
+                                  </span>
+                                );
+                              })}
+                          </div>
+                        )}
+                        <div
+                          className="panel-subtitle mono"
+                          style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}
+                        >
+                          <span>
+                            E[Cost]: {formatCurrency(resolvedSfPlan.plan.expectedCost, resolvedSfPlan.currency)}
+                          </span>
+                          <span>E[Booms]: {resolvedSfPlan.plan.expectedBooms.toFixed(2)}</span>
+                          {resolvedSfPlan.plan.p90SparesNeeded !== null && (
+                            <span>
+                              P90: {resolvedSfPlan.plan.p90SparesNeeded} sp
+                              {resolvedSfPlan.plan.p95SparesNeeded !== null
+                                ? ` · P95: ${resolvedSfPlan.plan.p95SparesNeeded} sp`
+                                : ''}
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
 
                 {/* Exact Flame Lines Section */}
                 {selectedCaps?.canFlame && (

@@ -1266,6 +1266,23 @@ export function findMatchingCatalogItem(
 }
 
 /**
+ * Returns a stable canonical key identifying an item type for a character
+ * so duplicate equipped instances (e.g. Daybreak Pendant in Bossing + Drop sets)
+ * share spare counts and Star Force policy seamlessly.
+ */
+export function getCanonicalItemKey(itemName: string, slot: EquipSlot): string {
+  const trimmed = itemName.trim();
+  if (/^\s*\[Hologram\]/i.test(trimmed)) {
+    return `hologram:${slot}:${trimmed.toLowerCase().replace(/\s+/g, ' ')}`;
+  }
+  const match = findMatchingCatalogItem(trimmed, slot);
+  if (match) {
+    return match.id;
+  }
+  return `${slot}:${trimmed.toLowerCase().replace(/\s+/g, ' ')}`;
+}
+
+/**
  * Builds the item's baseStat map adapted for a specific character's ClassProfile.
  */
 export function buildCatalogBaseStats(

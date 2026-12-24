@@ -308,6 +308,8 @@ export function App() {
           <GearGridView
             charState={activeChar}
             reconciled={report.reconciled}
+            sfEvents={optimizerConfig.sfEvents}
+            farmRates={effectiveFarmRates}
             onUpdateChar={handleUpdateChar}
           />
         )}

@@ -104,6 +104,29 @@ function sanitizeCharacter(raw: CharacterState): CharacterState {
       }))
     : [];
 
+  const rawConfigs = raw.itemConfigs;
+  let itemConfigs: Record<string, import('@maple-opt/optimizer').SharedItemConfig> | undefined;
+  if (rawConfigs && typeof rawConfigs === 'object') {
+    const cleaned: Record<string, import('@maple-opt/optimizer').SharedItemConfig> = {};
+    for (const [k, v] of Object.entries(rawConfigs)) {
+      if (!v || typeof v !== 'object') continue;
+      const spares =
+        v.spares === 'infinite'
+          ? 'infinite'
+          : typeof v.spares === 'number' && Number.isFinite(v.spares)
+            ? Math.max(0, Math.floor(v.spares))
+            : undefined;
+      cleaned[k] = {
+        ...(spares !== undefined ? { spares } : {}),
+        ...(v.sfPreset !== undefined ? { sfPreset: v.sfPreset } : {}),
+        ...(v.sfCustomModes !== undefined ? { sfCustomModes: v.sfCustomModes } : {}),
+      };
+    }
+    if (Object.keys(cleaned).length > 0) {
+      itemConfigs = cleaned;
+    }
+  }
+
   return {
     id: raw.id || `char-${Date.now()}`,
     name: raw.name || defaultPreset.name,
@@ -111,6 +134,7 @@ function sanitizeCharacter(raw: CharacterState): CharacterState {
     classId: raw.classId || defaultPreset.classId,
     level: Number.isFinite(raw.level) ? raw.level : defaultPreset.level,
     equipped,
+    ...(itemConfigs ? { itemConfigs } : {}),
     statWindow: raw.statWindow ?? defaultPreset.statWindow,
     quanahWorldBuffEnabled: raw.quanahWorldBuffEnabled,
     mapaeModules: raw.mapaeModules,

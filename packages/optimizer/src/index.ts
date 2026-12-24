@@ -31,3 +31,16 @@ export {
   MAX_DROP_MESO_ACCESSORIES,
   evaluateDropMesoProgression,
 } from './drop-tracker.ts';
+export {
+  DEFAULT_SF_PLAN_TARGET_STAR,
+  countSharedItemInstances,
+  formatCompactModeCode,
+  formatModePolicySummary,
+  formatSpareCount,
+  getEffectiveItemSfPolicy,
+  getEffectiveItemSpares,
+  getItemSpareKey,
+  resolveItemStarForcePlan,
+  updateSharedItemConfig,
+  type ResolvedItemStarForcePlan,
+} from './item-spares.ts';

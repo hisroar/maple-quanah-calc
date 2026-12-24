@@ -6,7 +6,7 @@ import type {
   PotentialTier,
   StarForcePresetId,
 } from '@maple-opt/rate-data';
-import type { StarForceEventFlags } from '@maple-opt/prob-core';
+import type { SpareCount, StarForceEventFlags } from '@maple-opt/prob-core';
 import type {
   CharacterSnapshot,
   CombatContext,
@@ -20,6 +20,12 @@ import type {
 export type ServerMode = 'quanah' | 'heroic';
 
 export type EquipmentRole = 'damage' | 'bossing' | 'mobbing' | 'drop';
+
+export interface SharedItemConfig {
+  readonly spares?: SpareCount;
+  readonly sfPreset?: StarForcePresetId;
+  readonly sfCustomModes?: Readonly<Record<number, EnhancementMode>>;
+}
 
 export type SpareCategory =
   | 'libae'
@@ -135,6 +141,8 @@ export interface CharacterState {
   readonly classId: string;
   readonly level: number;
   readonly equipped: readonly EquipmentItem[];
+  /** Shared per-item spares and Star Force policy keyed by canonical item key (e.g., 'pendant-daybreak'). */
+  readonly itemConfigs?: Readonly<Record<string, SharedItemConfig>>;
   /** Primary Stat Window anchor used for exact Combat Power verification & true marginal FD%. */
   readonly statWindow?: StatWindowInput;
   readonly quanahWorldBuffEnabled?: boolean;
@@ -209,7 +217,10 @@ export interface UpgradeCandidate {
   readonly zeroBoomProbability: number;
   readonly farmingHours: number;
   readonly sparesOwned: number;
+  readonly sparesCount?: SpareCount;
   readonly sparesNeeded: number;
+  readonly survivalProbability?: number;
+  readonly sfPolicy?: Readonly<Record<number, EnhancementMode>>;
   readonly recommendedModeSummary: string;
   readonly sfPresetUsed?: StarForcePresetId;
   readonly transfersOnWorldLeap: boolean;

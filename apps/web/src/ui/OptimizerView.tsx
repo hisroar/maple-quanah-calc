@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
   buildBudgetRoadmap,
+  formatSpareCount,
+  updateSharedItemConfig,
   type CharacterState,
   type FarmRates,
   type OptimizationReport,
@@ -382,6 +384,20 @@ export function OptimizerView({
                   E[Booms]: {bestTrack.bestCandidate.expectedBooms.toFixed(2)}
                 </span>
               )}
+              {bestTrack.bestCandidate.system === 'starforce' &&
+                bestTrack.bestCandidate.survivalProbability !== undefined && (
+                  <span
+                    className={`badge mono ${
+                      bestTrack.bestCandidate.survivalProbability >= 0.9 - 1e-9
+                        ? 'badge-emerald'
+                        : 'badge-gold'
+                    }`}
+                  >
+                    {bestTrack.bestCandidate.sparesCount === 'infinite'
+                      ? '∞ Spares'
+                      : `${(bestTrack.bestCandidate.survivalProbability * 100).toFixed(0)}% ≤ ${formatSpareCount(bestTrack.bestCandidate.sparesCount ?? bestTrack.bestCandidate.sparesOwned)} sp`}
+                  </span>
+                )}
               <span className="badge">{bestTrack.bestCandidate.recommendedModeSummary}</span>
             </div>
           </div>
@@ -667,7 +683,82 @@ export function OptimizerView({
                     {formatEff(c, sortBy, charState.serverMode)}
                   </td>
                   <td className="num">
-                    {c.expectedBooms > 0 ? c.expectedBooms.toFixed(2) : '0'}
+                    <div>
+                      {c.expectedBooms > 0 ? c.expectedBooms.toFixed(2) : '0'}
+                    </div>
+                    {c.system === 'starforce' && c.slot !== 'account' && (
+                      <div className="inline-spare-ctrl">
+                        {c.sparesCount === 'infinite' ? (
+                          <span
+                            className="panel-subtitle mono"
+                            title="Infinite spares configured"
+                          >
+                            ∞ sp
+                          </span>
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              className="inline-spare-btn"
+                              title="Decrement shared spares (e.g. after a boom)"
+                              aria-label={`Decrement spares for ${c.itemName}`}
+                              disabled={(c.sparesCount ?? c.sparesOwned) <= 0}
+                              onClick={() => {
+                                const cur =
+                                  typeof c.sparesCount === 'number'
+                                    ? c.sparesCount
+                                    : c.sparesOwned;
+                                if (cur > 0) {
+                                  onUpdateChar(
+                                    updateSharedItemConfig(
+                                      charState,
+                                      { name: c.itemName, slot: c.slot as CharacterState['equipped'][number]['slot'] },
+                                      { spares: cur - 1 },
+                                    ),
+                                  );
+                                }
+                              }}
+                            >
+                              −
+                            </button>
+                            <span
+                              className="panel-subtitle mono"
+                              title={
+                                c.survivalProbability !== undefined
+                                  ? `Exact chance to finish within ${formatSpareCount(c.sparesCount ?? c.sparesOwned)} spares: ${(c.survivalProbability * 100).toFixed(1)}%`
+                                  : undefined
+                              }
+                            >
+                              {formatSpareCount(c.sparesCount ?? c.sparesOwned)}sp
+                              {c.survivalProbability !== undefined
+                                ? ` · ${(c.survivalProbability * 100).toFixed(0)}%`
+                                : ''}
+                            </span>
+                            <button
+                              type="button"
+                              className="inline-spare-btn"
+                              title="Increment shared spares"
+                              aria-label={`Increment spares for ${c.itemName}`}
+                              onClick={() => {
+                                const cur =
+                                  typeof c.sparesCount === 'number'
+                                    ? c.sparesCount
+                                    : c.sparesOwned;
+                                onUpdateChar(
+                                  updateSharedItemConfig(
+                                    charState,
+                                    { name: c.itemName, slot: c.slot as CharacterState['equipped'][number]['slot'] },
+                                    { spares: cur + 1 },
+                                  ),
+                                );
+                              }}
+                            >
+                              +
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
                   </td>
                   <td>
                     <span className="badge">{c.recommendedModeSummary}</span>
